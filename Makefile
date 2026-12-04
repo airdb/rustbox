@@ -166,6 +166,10 @@ rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative s
 	done
 	@cp examples/inittab "$(INSTALL_ROOT)/etc/inittab"
 	@cp examples/sources.list "$(INSTALL_ROOT)/etc/apt/sources.list"
+	@cp examples/issue "$(INSTALL_ROOT)/etc/issue"
+	@cp examples/motd "$(INSTALL_ROOT)/etc/motd"
+	@cp examples/profile "$(INSTALL_ROOT)/etc/profile"
+	@cp examples/profile "$(INSTALL_ROOT)/etc/bash.bashrc"
 	@printf '#!/bin/sh\nmount -t proc proc /proc 2>/dev/null || true\nmount -t sysfs sysfs /sys 2>/dev/null || true\necho "RustBox rootfs initialized."\n' \
 		> "$(INSTALL_ROOT)/etc/init.d/rcS"
 	@chmod 0755 "$(INSTALL_ROOT)/etc/init.d/rcS"

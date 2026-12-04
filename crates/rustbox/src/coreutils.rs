@@ -5,7 +5,7 @@ use std::io::Write;
 
 use crate::applets::{Applet, AppletCategory, AppletKind, InstallDir};
 
-fn prepare_uutil(crate_name: &str) {
+pub(crate) fn prepare_uutil(crate_name: &str) {
     uucore::panic::preserve_inherited_sigpipe();
     uucore::panic::mute_sigpipe_panic();
     let canonical = uucore::get_canonical_util_name(crate_name);
@@ -15,7 +15,7 @@ fn prepare_uutil(crate_name: &str) {
     }
 }
 
-fn finalize_uutil() {
+pub(crate) fn finalize_uutil() {
     let _ = std::io::stdout().flush();
 }
 
@@ -136,7 +136,13 @@ pub fn register_coreutils(applets: &mut Vec<Applet>) {
     register_uu!(applets, "coreutils-tier1", "nproc", UsrBin, uu_nproc);
     register_uu!(applets, "coreutils-tier1", "sync", Bin, uu_sync);
     register_uu!(applets, "coreutils-tier1", "timeout", UsrBin, uu_timeout);
-    register_uu!(applets, "coreutils-tier1", "uptime", UsrBin, uu_uptime);
+    #[cfg(feature = "coreutils-tier1")]
+    applets.push(Applet {
+        name: "uptime",
+        install_dir: UsrBin,
+        category: AppletCategory::Coreutils,
+        kind: AppletKind::Direct(crate::uptime::uptime_main),
+    });
     register_uu!(applets, "coreutils-tier1", "whoami", UsrBin, uu_whoami);
 
     // Unix-specific coreutils

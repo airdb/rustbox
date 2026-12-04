@@ -1,0 +1,15 @@
+# /etc/profile — RustBox system-wide login & interactive shell setup
+
+export PATH="/sbin:/usr/sbin:/bin:/usr/bin"
+export PAGER="${PAGER:-more}"
+
+# Interactive shell prompt and /etc/motd banner.
+case "$-" in
+    *i*)
+        export PS1='\u@\h:\w\$ '
+        if [ -t 1 ] && [ -r /etc/motd ] && [ -z "${RUSTBOX_MOTD_SHOWN:-}" ]; then
+            export RUSTBOX_MOTD_SHOWN=1
+            cat /etc/motd
+        fi
+        ;;
+esac
