@@ -133,13 +133,20 @@ install: build ## Install rustbox binary and applet links into PREFIX (default: 
 	@"$(INSTALL_ROOT)/bin/rustbox" --install $(LINK_FLAG) "$(INSTALL_ROOT)"
 	@echo "Installed RustBox into $(INSTALL_ROOT)"
 
-rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative symlinks & /etc/inittab)
+rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative symlinks, /etc/inittab & /etc/apt)
 	@mkdir -p "$(INSTALL_ROOT)/bin" "$(INSTALL_ROOT)/sbin" \
 	          "$(INSTALL_ROOT)/usr/bin" "$(INSTALL_ROOT)/usr/sbin" \
-	          "$(INSTALL_ROOT)/etc/init.d" "$(INSTALL_ROOT)/dev" \
-	          "$(INSTALL_ROOT)/proc" "$(INSTALL_ROOT)/sys" \
+	          "$(INSTALL_ROOT)/usr/lib" "$(INSTALL_ROOT)/usr/lib64" \
+	          "$(INSTALL_ROOT)/etc/init.d" "$(INSTALL_ROOT)/etc/apt/sources.list.d" \
+	          "$(INSTALL_ROOT)/etc/alternatives" \
+	          "$(INSTALL_ROOT)/var/lib/apt/lists" "$(INSTALL_ROOT)/var/cache/apt/archives" \
+	          "$(INSTALL_ROOT)/var/lib/dpkg/info" "$(INSTALL_ROOT)/var/lib/dpkg/alternatives" \
+	          "$(INSTALL_ROOT)/dev" "$(INSTALL_ROOT)/proc" "$(INSTALL_ROOT)/sys" \
 	          "$(INSTALL_ROOT)/tmp" "$(INSTALL_ROOT)/root"
 	@chmod 1777 "$(INSTALL_ROOT)/tmp"
+	@ln -sf usr/lib "$(INSTALL_ROOT)/lib"
+	@ln -sf usr/lib64 "$(INSTALL_ROOT)/lib64"
+	@touch "$(INSTALL_ROOT)/var/lib/dpkg/status"
 	@cp "$(RUSTBOX_BIN)" "$(INSTALL_ROOT)/bin/rustbox"
 	@chmod 0755 "$(INSTALL_ROOT)/bin/rustbox"
 	@if [ -n "$(TARGET)" ]; then \
@@ -158,6 +165,7 @@ rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative s
 		ln -sf "$$target" "$(INSTALL_ROOT)/$$rel"; \
 	done
 	@cp examples/inittab "$(INSTALL_ROOT)/etc/inittab"
+	@cp examples/sources.list "$(INSTALL_ROOT)/etc/apt/sources.list"
 	@printf '#!/bin/sh\nmount -t proc proc /proc 2>/dev/null || true\nmount -t sysfs sysfs /sys 2>/dev/null || true\necho "RustBox rootfs initialized."\n' \
 		> "$(INSTALL_ROOT)/etc/init.d/rcS"
 	@chmod 0755 "$(INSTALL_ROOT)/etc/init.d/rcS"

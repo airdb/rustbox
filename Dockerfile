@@ -31,12 +31,21 @@ RUN set -eux; \
         cargo build --release --locked --target "${HOST_TRIPLE}" -p rustbox ${EXTRA_FLAGS}; \
     cp "/src/target/${HOST_TRIPLE}/release/rustbox" /src/rustbox-static
 
-# Assemble minimal BusyBox-compatible rootfs with relative symlinks.
+# Assemble minimal BusyBox-compatible rootfs with relative symlinks,
+# Debian usrmerge library symlinks (/lib -> usr/lib, /lib64 -> usr/lib64),
+# and preconfigured APT / dpkg directories so `apt update && apt install ...` works out of the box.
 RUN set -eux; \
     mkdir -p /rootfs/bin /rootfs/sbin /rootfs/usr/bin /rootfs/usr/sbin \
-             /rootfs/etc/init.d /rootfs/dev /rootfs/proc /rootfs/sys \
+             /rootfs/usr/lib /rootfs/usr/lib64 \
+             /rootfs/etc/init.d /rootfs/etc/apt/sources.list.d /rootfs/etc/alternatives \
+             /rootfs/var/lib/apt/lists /rootfs/var/cache/apt/archives \
+             /rootfs/var/lib/dpkg/info /rootfs/var/lib/dpkg/alternatives \
+             /rootfs/dev /rootfs/proc /rootfs/sys \
              /rootfs/tmp /rootfs/root; \
     chmod 1777 /rootfs/tmp; \
+    ln -sf usr/lib /rootfs/lib; \
+    ln -sf usr/lib64 /rootfs/lib64; \
+    touch /rootfs/var/lib/dpkg/status; \
     cp /src/rustbox-static /rootfs/bin/rustbox; \
     chmod 0755 /rootfs/bin/rustbox; \
     for rel in $(/rootfs/bin/rustbox --list-full); do \
@@ -50,6 +59,7 @@ RUN set -eux; \
         ln -sf "$target" "/rootfs/$rel"; \
     done; \
     cp /src/examples/inittab.docker /rootfs/etc/inittab; \
+    cp /src/examples/sources.list /rootfs/etc/apt/sources.list; \
     printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n' > /rootfs/etc/passwd; \
     printf 'root:x:0:\nnogroup:x:65534:\n' > /rootfs/etc/group; \
     printf '127.0.0.1\tlocalhost\n::1\t\tlocalhost\n' > /rootfs/etc/hosts; \

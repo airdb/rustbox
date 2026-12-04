@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/rustbox-init",
+    "crates/rustbox-apt",
     "crates/rustbox",
 ]
 

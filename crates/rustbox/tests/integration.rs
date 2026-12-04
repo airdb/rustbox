@@ -57,6 +57,12 @@ fn list_and_version_include_all_subsystems() {
     assert!(names.contains(&"poweroff"));
     assert!(names.contains(&"reboot"));
 
+    // APT / dpkg suite
+    assert!(names.contains(&"apt"));
+    assert!(names.contains(&"apt-get"));
+    assert!(names.contains(&"dpkg"));
+    assert!(names.contains(&"update-alternatives"));
+
     let full = Command::new(rustbox_bin())
         .arg("--list-full")
         .output()
@@ -66,6 +72,9 @@ fn list_and_version_include_all_subsystems() {
     assert!(full_list.lines().any(|l| l == "sbin/init"));
     assert!(full_list.lines().any(|l| l == "bin/sh"));
     assert!(full_list.lines().any(|l| l == "bin/ls"));
+    assert!(full_list.lines().any(|l| l == "usr/bin/apt"));
+    assert!(full_list.lines().any(|l| l == "usr/bin/dpkg"));
+    assert!(full_list.lines().any(|l| l == "usr/bin/update-alternatives"));
     assert!(full_list.lines().any(|l| l == "linuxrc"));
 }
 

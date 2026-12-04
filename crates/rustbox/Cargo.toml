@@ -11,9 +11,10 @@ name = "rustbox"
 path = "src/main.rs"
 
 [features]
-default = ["coreutils", "shell", "init"]
+default = ["coreutils", "shell", "init", "apt"]
 shell = ["dep:brush-shell"]
 init = ["dep:rustbox-init"]
+apt = ["dep:rustbox-apt"]
 coreutils = ["coreutils-common", "coreutils-tier1", "coreutils-unix"]
 
 coreutils-common = [
@@ -132,6 +133,7 @@ coreutils-unix = [
 
 [dependencies]
 rustbox-init = { path = "../rustbox-init", optional = true }
+rustbox-apt = { path = "../rustbox-apt", optional = true }
 brush-shell = { version = "0.5.0", optional = true }
 
 # uutils/coreutils v0.13.0
