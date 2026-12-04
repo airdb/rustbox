@@ -3,7 +3,7 @@
 export PATH="/sbin:/usr/sbin:/bin:/usr/bin"
 export PAGER="${PAGER:-more}"
 
-# Interactive shell prompt and /etc/motd banner.
+# Interactive shell prompt, /etc/motd banner, and auto-install on command not found.
 case "$-" in
     *i*)
         export PS1='\u@\h:\w\$ '
@@ -11,5 +11,36 @@ case "$-" in
             export RUSTBOX_MOTD_SHOWN=1
             cat /etc/motd
         fi
+
+        # When an interactive command fails with exit code 127 (command not found),
+        # check if it exists in APT repositories and prompt to install its package.
+        # RUSTBOX_AUTO_INSTALL: prompt (default) | yes (no prompt) | 0 (disable)
+        _rustbox_cnf_hook() {
+            _rc=$1
+            _cmdline=$2
+            [ "$_rc" -eq 127 ] || return "$_rc"
+            [ "${RUSTBOX_AUTO_INSTALL:-prompt}" = "0" ] && return 127
+            [ -n "${_RUSTBOX_CNF_ACTIVE:-}" ] && return 127
+            [ -t 0 ] && [ -t 1 ] || return 127
+
+            _trimmed="${_cmdline#"${_cmdline%%[![:space:]]*}"}"
+            _bin="${_trimmed%%[[:space:]]*}"
+            case "$_bin" in
+                ""|*/*|-*|*=*) return 127 ;;
+            esac
+
+            command -v "$_bin" >/dev/null 2>&1 && return 127
+
+            _RUSTBOX_CNF_ACTIVE=1
+            if [ "${RUSTBOX_AUTO_INSTALL:-prompt}" = "yes" ]; then
+                apt command-not-found -y "$_bin"
+            else
+                apt command-not-found "$_bin"
+            fi
+            _cnf_rc=$?
+            unset _RUSTBOX_CNF_ACTIVE
+            return "$_cnf_rc"
+        }
+        trap '_rustbox_cnf_hook $? "$BASH_COMMAND"' ERR
         ;;
 esac

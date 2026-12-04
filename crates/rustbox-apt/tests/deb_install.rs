@@ -306,6 +306,8 @@ fn apt_search_bin_and_file_streams_gzipped_contents_index() {
 FILE                                                    LOCATION
 bin/nc.openbsd                                          net/netcat-openbsd
 bin/nc.traditional                                      net/netcat-traditional
+usr/sbin/ifconfig                                       net/net-tools
+usr/bin/vim.gtk3                                        editors/vim-gtk3
 usr/bin/vim.basic                                       editors/vim
 usr/bin/vim.tiny                                        editors/vim-tiny
 usr/bin/jq                                              utils/jq
@@ -324,7 +326,7 @@ usr/lib/aarch64-linux-gnu/libssl.so.3                   libs/libssl3
     cfg.root_dir = root.clone();
     cfg.arch = "arm64".to_string();
 
-    // `--bin vim` matches `/usr/bin/vim.basic` & `/usr/bin/vim.tiny`, NOT `/usr/share/doc/vim/README.md`!
+    // `--bin vim` matches `/usr/bin/vim.basic`, `vim.gtk3`, `vim.tiny`, NOT `/usr/share/doc/vim/README.md`!
     let vim_hits = rustbox_apt::repo::search_contents(&cfg, "vim", true).unwrap();
     let vim_pkgs: Vec<(&str, &str)> = vim_hits
         .iter()
@@ -334,8 +336,29 @@ usr/lib/aarch64-linux-gnu/libssl.so.3                   libs/libssl3
         vim_pkgs,
         vec![
             ("vim", "/usr/bin/vim.basic"),
+            ("vim-gtk3", "/usr/bin/vim.gtk3"),
             ("vim-tiny", "/usr/bin/vim.tiny"),
         ]
+    );
+
+    // `resolve_binary_packages` ranks `vim` #1, `net-tools` for `ifconfig`, `netcat-openbsd` for `nc`, and empty for `ipco`.
+    let ranked_vim = rustbox_apt::repo::resolve_binary_packages(&cfg, "vim").unwrap();
+    assert_eq!(ranked_vim[0].package, "vim");
+    let ranked_ifconfig = rustbox_apt::repo::resolve_binary_packages(&cfg, "ifconfig").unwrap();
+    assert_eq!(ranked_ifconfig[0].package, "net-tools");
+    let ranked_nc = rustbox_apt::repo::resolve_binary_packages(&cfg, "nc").unwrap();
+    assert_eq!(ranked_nc[0].package, "netcat-openbsd");
+    assert!(
+        rustbox_apt::repo::resolve_binary_packages(&cfg, "ipco")
+            .unwrap()
+            .is_empty()
+    );
+
+    // `apt command-not-found ipco` returns 127 silently when not in repository.
+    let root_arg = format!("--root={}", root.display());
+    assert_eq!(
+        apt_main(os_args(&["apt", &root_arg, "--arch=arm64", "command-not-found", "ipco"])),
+        127
     );
 
     // `--bin nc` matches both netcat packages.
@@ -349,7 +372,6 @@ usr/lib/aarch64-linux-gnu/libssl.so.3                   libs/libssl3
     assert_eq!(lib_hits[0].package, "libssl3");
 
     // Verify CLI accepts `--bin` and `--file`, and rejects `-bin`.
-    let root_arg = format!("--root={}", root.display());
     assert_eq!(
         apt_main(os_args(&["apt", &root_arg, "--arch=arm64", "search", "--bin", "vim"])),
         0
