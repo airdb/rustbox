@@ -84,6 +84,7 @@ fn find_builtin_provider(name: &str) -> Option<&'static str> {
 }
 
 /// Minimal Debian Essential script runtime (`apt bootstrap --min`, default).
+/// Note: `debianutils` provides `which` (via `update-alternatives` -> `/usr/bin/which.debianutils`).
 pub const BOOTSTRAP_MIN_PACKAGES: &[&str] = &[
     "sed",
     "grep",
@@ -94,6 +95,7 @@ pub const BOOTSTRAP_MIN_PACKAGES: &[&str] = &[
     "tar",
     "gzip",
     "ncurses-base",
+    "file",
 ];
 
 /// Common daily CLI & dev tools (`apt bootstrap --basic`).
@@ -432,6 +434,7 @@ mod tests {
         idx.insert(dpkg);
         idx.insert(perl);
         idx.insert(fake_pkg("ncurses-base", "6.4-4", ""));
+        idx.insert(fake_pkg("file", "1:5.44-3", ""));
         idx.insert(fake_pkg("ca-certificates", "20230311", ""));
         idx.insert(fake_pkg("curl", "7.88.1-10", ""));
         idx.insert(fake_pkg("vim", "2:9.0.1378-2", ""));
@@ -445,7 +448,7 @@ mod tests {
 
         // Default (no flags) == --min
         let default_list = bootstrap_package_list(&idx, BootstrapOptions::default());
-        assert_eq!(default_list, vec!["sed", "grep", "ncurses-base"]);
+        assert_eq!(default_list, vec!["sed", "grep", "ncurses-base", "file"]);
 
         // --basic only
         let basic_list = bootstrap_package_list(

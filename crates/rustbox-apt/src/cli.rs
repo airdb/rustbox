@@ -372,9 +372,8 @@ fn cmd_bootstrap(config: &AptConfig, opts: resolver::BootstrapOptions) -> io::Re
 
     println!("Bootstrap profiles (combinable):");
     println!(
-        "  [{}] --min      : {}",
-        mark(min_selected),
-        resolver::BOOTSTRAP_MIN_PACKAGES.join(", ")
+        "  [{}] --min      : sed, grep, mawk, findutils, diffutils, debianutils (which), tar, gzip, ncurses-base, file",
+        mark(min_selected)
     );
     println!(
         "  [{}] --basic    : {}",
@@ -852,7 +851,7 @@ fn print_apt_usage(prog: &str) {
          \x20 --contents          With 'update': also refresh Contents-<arch>.gz file indices\n\
          \x20 -L, --files         With 'info': print only installed file paths\n\
          \x20 --with-essential    With 'install': also ensure --min Essential tools are installed\n\
-         \x20 --min               With 'bootstrap': sed, grep, mawk, findutils, diffutils, debianutils, tar, gzip, ncurses-base (default)\n\
+         \x20 --min               With 'bootstrap': sed, grep, mawk, findutils, diffutils, debianutils (which), tar, gzip, ncurses-base, file (default)\n\
          \x20 --basic             With 'bootstrap': ca-certificates, curl, vim, git, procps\n\
          \x20 --network           With 'bootstrap': netcat-openbsd (nc), iproute2 (ip), net-tools (ifconfig), bind9-dnsutils (dig), iputils-ping (ping)\n\
          \x20 --full              With 'bootstrap': all profiles (--min + --basic + --network) + full Essential set\n\

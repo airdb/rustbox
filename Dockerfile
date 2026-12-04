@@ -60,6 +60,10 @@ RUN set -eux; \
     done; \
     cp /src/examples/inittab.docker /rootfs/etc/inittab; \
     cp /src/examples/sources.list /rootfs/etc/apt/sources.list; \
+    cp /src/examples/issue /rootfs/etc/issue; \
+    cp /src/examples/motd /rootfs/etc/motd; \
+    cp /src/examples/profile /rootfs/etc/profile; \
+    cp /src/examples/profile /rootfs/etc/bash.bashrc; \
     printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n' > /rootfs/etc/passwd; \
     printf 'root:x:0:\nnogroup:x:65534:\n' > /rootfs/etc/group; \
     printf '127.0.0.1\tlocalhost\n::1\t\tlocalhost\n' > /rootfs/etc/hosts; \
@@ -95,4 +99,4 @@ ENTRYPOINT ["/sbin/init", "--verbose"]
 # ==============================================================================
 FROM base AS runtime
 
-CMD ["/bin/sh"]
+CMD ["/bin/bash"]

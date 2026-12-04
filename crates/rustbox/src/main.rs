@@ -15,6 +15,8 @@ mod coreutils;
 mod installer;
 #[cfg(feature = "shell")]
 mod shell;
+#[cfg(feature = "coreutils-tier1")]
+mod uptime;
 
 use std::ffi::OsString;
 use std::path::Path;
