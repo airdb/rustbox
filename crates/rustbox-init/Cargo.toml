@@ -1,0 +1,9 @@
+[package]
+name = "rustbox-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BusyBox-compatible PID 1 init, linuxrc, halt, poweroff, and reboot implemented in Rust"
+
+[dependencies]
+libc = "0.2"

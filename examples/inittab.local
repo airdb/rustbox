@@ -1,0 +1,11 @@
+# Safe local testing inittab for running RustBox init on macOS/Linux without PID 1:
+#   rustbox init --no-pid1-check --verbose -f examples/inittab.local
+# Then in another terminal:
+#   RUSTBOX_INIT_PID=<pid> rustbox reboot
+
+::sysinit:/bin/echo [sysinit] booting local rustbox-init demo
+::wait:/bin/echo [wait] starting local services
+::once:/bin/echo [once] one-shot task executed
+::respawn:/bin/sleep 60
+::ctrlaltdel:/bin/echo [ctrlaltdel] SIGINT received
+::shutdown:/bin/echo [shutdown] running graceful shutdown hook

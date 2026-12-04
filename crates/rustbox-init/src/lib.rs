@@ -1,0 +1,36 @@
+//! `rustbox-init`: BusyBox-compatible PID 1 `init`, `linuxrc`, `halt`, `poweroff`, and `reboot`.
+
+pub mod init;
+pub mod inittab;
+pub mod power;
+mod process;
+mod signals;
+
+use std::ffi::OsString;
+
+use power::PowerAction;
+
+/// Entry point for the `init` applet.
+pub fn init_main(args: Vec<OsString>) -> i32 {
+    init::init_main(args)
+}
+
+/// Entry point for the `linuxrc` applet (BusyBox alias for `init` used in initrd).
+pub fn linuxrc_main(args: Vec<OsString>) -> i32 {
+    init::init_main(args)
+}
+
+/// Entry point for the `halt` applet.
+pub fn halt_main(args: Vec<OsString>) -> i32 {
+    power::run_power_applet(PowerAction::Halt, args)
+}
+
+/// Entry point for the `poweroff` applet.
+pub fn poweroff_main(args: Vec<OsString>) -> i32 {
+    power::run_power_applet(PowerAction::PowerOff, args)
+}
+
+/// Entry point for the `reboot` applet.
+pub fn reboot_main(args: Vec<OsString>) -> i32 {
+    power::run_power_applet(PowerAction::Reboot, args)
+}

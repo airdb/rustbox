@@ -1,0 +1,323 @@
+//! End-to-end integration tests for the RustBox multi-call binary:
+//! - BusyBox metadata (`--version`, `--list`, `--list-full`, `--install -s`)
+//! - `uutils/coreutils` applets (subcommand + symlink `argv[0]` dispatch)
+//! - `reubeno/brush` shell (`sh`/`bash`) invoking bundled RustBox applets with empty `PATH`
+//! - `rustbox-init` (`init` lifecycle: sysinit -> wait -> once -> respawn -> ctrlaltdel -> shutdown + `reboot`)
+
+use std::fs;
+use std::os::unix::fs as unix_fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn rustbox_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_rustbox"))
+}
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "rustbox-test-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn list_and_version_include_all_subsystems() {
+    let out = Command::new(rustbox_bin())
+        .arg("--list")
+        .output()
+        .expect("run rustbox --list");
+    assert!(out.status.success());
+    let list = String::from_utf8_lossy(&out.stdout);
+    let names: Vec<&str> = list.lines().collect();
+
+    // Coreutils
+    assert!(names.contains(&"ls"));
+    assert!(names.contains(&"cat"));
+    assert!(names.contains(&"sha256sum"));
+    assert!(names.contains(&"["));
+    assert!(names.contains(&"chmod"));
+
+    // Brush shell
+    assert!(names.contains(&"sh"));
+    assert!(names.contains(&"bash"));
+    assert!(names.contains(&"brush"));
+
+    // Init suite
+    assert!(names.contains(&"init"));
+    assert!(names.contains(&"linuxrc"));
+    assert!(names.contains(&"halt"));
+    assert!(names.contains(&"poweroff"));
+    assert!(names.contains(&"reboot"));
+
+    let full = Command::new(rustbox_bin())
+        .arg("--list-full")
+        .output()
+        .expect("run rustbox --list-full");
+    assert!(full.status.success());
+    let full_list = String::from_utf8_lossy(&full.stdout);
+    assert!(full_list.lines().any(|l| l == "sbin/init"));
+    assert!(full_list.lines().any(|l| l == "bin/sh"));
+    assert!(full_list.lines().any(|l| l == "bin/ls"));
+    assert!(full_list.lines().any(|l| l == "linuxrc"));
+}
+
+#[test]
+fn coreutils_subcommand_and_symlink_dispatch() {
+    let tmp = unique_temp_dir("coreutils");
+    let file = tmp.join("hello.txt");
+    fs::write(&file, "hello rustbox\n").unwrap();
+
+    // Subcommand form: `rustbox cat <file>`
+    let out = Command::new(rustbox_bin())
+        .args(["cat", file.to_str().unwrap()])
+        .output()
+        .expect("run rustbox cat");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello rustbox\n");
+
+    // BusyBox `--install -s` symlink installation
+    let rootfs = tmp.join("rootfs");
+    let install = Command::new(rustbox_bin())
+        .args(["--install", "-s", rootfs.to_str().unwrap()])
+        .output()
+        .expect("run rustbox --install -s");
+    assert!(
+        install.status.success(),
+        "install stderr: {}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+
+    // Invoke via installed symlink `/usr/bin/wc` and `/bin/echo`
+    let wc_out = Command::new(rootfs.join("usr/bin/wc"))
+        .args(["-w", file.to_str().unwrap()])
+        .output()
+        .expect("run symlinked wc");
+    assert!(wc_out.status.success());
+    assert!(String::from_utf8_lossy(&wc_out.stdout).trim().starts_with('2'));
+
+    let echo_out = Command::new(rootfs.join("bin/echo"))
+        .arg("symlink-ok")
+        .output()
+        .expect("run symlinked echo");
+    assert!(echo_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&echo_out.stdout).trim(), "symlink-ok");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn brush_shell_executes_bundled_rustbox_applets_without_path() {
+    let tmp = unique_temp_dir("shell");
+    let sample = tmp.join("data.txt");
+    fs::write(&sample, "c\na\nb\n").unwrap();
+
+    // Even with an empty PATH, brush's bundled shims resolve `sort` and `tr` inside rustbox!
+    let script = format!("sort '{}' | tr a-z A-Z", sample.display());
+    let out = Command::new(rustbox_bin())
+        .args(["sh", "-c", &script])
+        .env("PATH", "")
+        .output()
+        .expect("run rustbox sh -c");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "A\nB\nC\n");
+
+    // Also test symlinked `sh` invocation directly via argv[0]
+    let sh_link = tmp.join("sh");
+    unix_fs::symlink(rustbox_bin(), &sh_link).unwrap();
+    let out2 = Command::new(&sh_link)
+        .args(["-c", "echo $((21 * 2))"])
+        .env("PATH", "")
+        .output()
+        .expect("run symlinked sh");
+    assert!(out2.status.success());
+    assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "42");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn init_dry_run_and_full_lifecycle_with_reboot_applet() {
+    let tmp = unique_temp_dir("init");
+    let log_file = tmp.join("events.log");
+    let inittab = tmp.join("inittab");
+    let bin = rustbox_bin();
+
+    // Use rustbox's own bundled `sh` for every inittab action!
+    let inittab_content = format!(
+        "# Test inittab\n\
+         ::sysinit:{bin} sh -c 'echo sysinit >> {log}'\n\
+         ::wait:{bin} sh -c 'echo wait >> {log}'\n\
+         ::once:{bin} sh -c 'echo once >> {log}'\n\
+         ::respawn:{bin} sh -c 'echo respawn_start >> {log}; sleep 30'\n\
+         ::ctrlaltdel:{bin} sh -c 'echo ctrlaltdel >> {log}'\n\
+         ::shutdown:{bin} sh -c 'echo shutdown >> {log}'\n",
+        bin = bin.display(),
+        log = log_file.display()
+    );
+    fs::write(&inittab, &inittab_content).unwrap();
+
+    // 1. Verify --dry-run succeeds and prints parsed entries.
+    let dry = Command::new(&bin)
+        .args(["init", "--dry-run", "-f", inittab.to_str().unwrap()])
+        .output()
+        .expect("run init --dry-run");
+    assert!(dry.status.success());
+    let dry_out = String::from_utf8_lossy(&dry.stdout);
+    assert!(dry_out.contains("sysinit"));
+    assert!(dry_out.contains("respawn"));
+    assert!(dry_out.contains("shutdown"));
+
+    // 2. Launch `rustbox init --no-pid1-check` and drive the full lifecycle.
+    let mut child = Command::new(&bin)
+        .args([
+            "init",
+            "--no-pid1-check",
+            "--shutdown-grace-ms",
+            "300",
+            "-f",
+            inittab.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn rustbox init");
+
+    let init_pid = child.id();
+
+    // Wait until sysinit, wait, once, and respawn_start have all been logged.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let content = fs::read_to_string(&log_file).unwrap_or_default();
+        if content.contains("sysinit")
+            && content.contains("wait")
+            && content.contains("once")
+            && content.contains("respawn_start")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for boot events; log so far:\n{content}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // 3. Send SIGINT to verify ctrlaltdel action.
+    unsafe {
+        libc::kill(init_pid as i32, libc::SIGINT);
+    }
+    let cad_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let content = fs::read_to_string(&log_file).unwrap_or_default();
+        if content.contains("ctrlaltdel") {
+            break;
+        }
+        assert!(
+            Instant::now() < cad_deadline,
+            "timed out waiting for ctrlaltdel; log so far:\n{content}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // 4. Trigger graceful reboot using `rustbox reboot -n` targeting our init PID!
+    let reboot = Command::new(&bin)
+        .args(["reboot", "-n"])
+        .env("RUSTBOX_INIT_PID", init_pid.to_string())
+        .output()
+        .expect("run rustbox reboot -n");
+    assert!(
+        reboot.status.success(),
+        "reboot stderr: {}",
+        String::from_utf8_lossy(&reboot.stderr)
+    );
+
+    let status = child.wait().expect("wait for init exit");
+    assert!(status.success(), "init exited with {status}");
+
+    let final_log = fs::read_to_string(&log_file).unwrap();
+    let lines: Vec<&str> = final_log.lines().collect();
+    // Verify strict BusyBox phase ordering: sysinit before wait before shutdown.
+    let idx_sysinit = lines.iter().position(|&l| l == "sysinit").unwrap();
+    let idx_wait = lines.iter().position(|&l| l == "wait").unwrap();
+    let idx_ctrlaltdel = lines.iter().position(|&l| l == "ctrlaltdel").unwrap();
+    let idx_shutdown = lines.iter().position(|&l| l == "shutdown").unwrap();
+    assert!(idx_sysinit < idx_wait);
+    assert!(idx_wait < idx_ctrlaltdel);
+    assert!(idx_ctrlaltdel < idx_shutdown);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn init_sighup_reloads_inittab_and_poweroff_shuts_down() {
+    let tmp = unique_temp_dir("reload");
+    let marker = tmp.join("reloaded.txt");
+    let inittab = tmp.join("inittab");
+    let bin = rustbox_bin();
+
+    fs::write(&inittab, format!("::respawn:{} sleep 30\n", bin.display())).unwrap();
+
+    let mut child = Command::new(&bin)
+        .args([
+            "init",
+            "--no-pid1-check",
+            "--shutdown-grace-ms",
+            "200",
+            "-f",
+            inittab.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn init");
+
+    let init_pid = child.id();
+    thread::sleep(Duration::from_millis(200));
+
+    // Update inittab to add a new respawn entry that writes a marker file, then send SIGHUP.
+    let updated = format!(
+        "::respawn:{bin} sh -c 'echo reloaded > {marker}; sleep 30'\n",
+        bin = bin.display(),
+        marker = marker.display()
+    );
+    fs::write(&inittab, updated).unwrap();
+    unsafe {
+        libc::kill(init_pid as i32, libc::SIGHUP);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if fs::read_to_string(&marker)
+            .map(|s| s.trim() == "reloaded")
+            .unwrap_or(false)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for SIGHUP reload");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let poweroff = Command::new(&bin)
+        .args(["poweroff", "-n"])
+        .env("RUSTBOX_INIT_PID", init_pid.to_string())
+        .output()
+        .expect("run rustbox poweroff -n");
+    assert!(poweroff.status.success());
+
+    let status = child.wait().expect("wait for init");
+    assert!(status.success());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

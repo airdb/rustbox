@@ -1,0 +1,25 @@
+# Example BusyBox-compatible /etc/inittab for RustBox (Linux rootfs / initramfs)
+# Format: <id>:<runlevels>:<action>:<process>
+
+# System initialization script (runs first, synchronously)
+::sysinit:/etc/init.d/rcS
+
+# Wait for early setup before launching consoles
+::wait:/bin/echo RustBox init: system initialization complete
+
+# Interactive login shells on virtual/serial consoles
+::askfirst:-/bin/sh
+tty2::askfirst:-/bin/sh
+tty3::askfirst:-/bin/sh
+ttyS0::askfirst:-/bin/sh
+
+# Handle Ctrl+Alt+Del
+::ctrlaltdel:/sbin/reboot
+
+# Pre-shutdown cleanup hooks
+::shutdown:/bin/echo RustBox init: shutting down...
+::shutdown:/sbin/swapoff -a
+::shutdown:/bin/umount -a -r
+
+# Restart init on SIGQUIT
+::restart:/sbin/init

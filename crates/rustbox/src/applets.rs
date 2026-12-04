@@ -1,0 +1,163 @@
+//! Unified applet registry combining `uutils/coreutils`, `reubeno/brush`, and `rustbox-init`.
+
+#[cfg(feature = "shell")]
+use std::collections::HashMap;
+use std::ffi::OsString;
+
+/// Subsystem providing an applet.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppletCategory {
+    Coreutils,
+    Shell,
+    Init,
+}
+
+/// Standard BusyBox / FHS installation directory for `--list-full` and `--install`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallDir {
+    Root,
+    Bin,
+    Sbin,
+    UsrBin,
+    UsrSbin,
+}
+
+impl InstallDir {
+    pub const fn rel_dir(self) -> &'static str {
+        match self {
+            Self::Root => "",
+            Self::Bin => "bin",
+            Self::Sbin => "sbin",
+            Self::UsrBin => "usr/bin",
+            Self::UsrSbin => "usr/sbin",
+        }
+    }
+
+    pub fn full_rel_path(self, name: &str) -> String {
+        let dir = self.rel_dir();
+        if dir.is_empty() {
+            name.to_string()
+        } else {
+            format!("{dir}/{name}")
+        }
+    }
+}
+
+/// Entry-point dispatch style.
+#[derive(Clone, Copy)]
+pub enum AppletKind {
+    /// Standard `fn(Vec<OsString>) -> i32` entry point (uutils coreutils and rustbox-init).
+    Direct(fn(Vec<OsString>) -> i32),
+    /// Interactive / scriptable shell powered by `brush-shell`.
+    #[cfg(feature = "shell")]
+    Shell { sh_mode: bool },
+}
+
+/// Metadata and dispatch hook for a single RustBox applet.
+#[derive(Clone, Copy)]
+pub struct Applet {
+    pub name: &'static str,
+    pub install_dir: InstallDir,
+    #[allow(dead_code)]
+    pub category: AppletCategory,
+    pub kind: AppletKind,
+}
+
+/// Build the sorted list of all compiled-in applets.
+pub fn all_applets() -> Vec<Applet> {
+    let mut applets = Vec::with_capacity(120);
+
+    #[cfg(feature = "shell")]
+    {
+        applets.push(Applet {
+            name: "ash",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Shell,
+            kind: AppletKind::Shell { sh_mode: true },
+        });
+        applets.push(Applet {
+            name: "bash",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Shell,
+            kind: AppletKind::Shell { sh_mode: false },
+        });
+        applets.push(Applet {
+            name: "brush",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Shell,
+            kind: AppletKind::Shell { sh_mode: false },
+        });
+        applets.push(Applet {
+            name: "sh",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Shell,
+            kind: AppletKind::Shell { sh_mode: true },
+        });
+    }
+
+    #[cfg(feature = "init")]
+    {
+        applets.push(Applet {
+            name: "halt",
+            install_dir: InstallDir::Sbin,
+            category: AppletCategory::Init,
+            kind: AppletKind::Direct(rustbox_init::halt_main),
+        });
+        applets.push(Applet {
+            name: "init",
+            install_dir: InstallDir::Sbin,
+            category: AppletCategory::Init,
+            kind: AppletKind::Direct(rustbox_init::init_main),
+        });
+        applets.push(Applet {
+            name: "linuxrc",
+            install_dir: InstallDir::Root,
+            category: AppletCategory::Init,
+            kind: AppletKind::Direct(rustbox_init::linuxrc_main),
+        });
+        applets.push(Applet {
+            name: "poweroff",
+            install_dir: InstallDir::Sbin,
+            category: AppletCategory::Init,
+            kind: AppletKind::Direct(rustbox_init::poweroff_main),
+        });
+        applets.push(Applet {
+            name: "reboot",
+            install_dir: InstallDir::Sbin,
+            category: AppletCategory::Init,
+            kind: AppletKind::Direct(rustbox_init::reboot_main),
+        });
+    }
+
+    #[cfg(any(
+        feature = "coreutils-common",
+        feature = "coreutils-tier1",
+        feature = "coreutils-unix"
+    ))]
+    crate::coreutils::register_coreutils(&mut applets);
+
+    applets.sort_by_key(|a| a.name);
+    applets
+}
+
+/// Look up an applet by exact name.
+pub fn find_applet<'a>(applets: &'a [Applet], name: &str) -> Option<&'a Applet> {
+    applets
+        .binary_search_by_key(&name, |a| a.name)
+        .ok()
+        .map(|idx| &applets[idx])
+}
+
+/// Build the `name -> fn(Vec<OsString>) -> i32` map for `brush_shell::bundled`.
+#[cfg(feature = "shell")]
+pub fn bundled_command_map(applets: &[Applet]) -> HashMap<String, fn(Vec<OsString>) -> i32> {
+    let mut map = HashMap::with_capacity(applets.len());
+    for applet in applets {
+        if let AppletKind::Direct(func) = applet.kind {
+            map.insert(applet.name.to_string(), func);
+        }
+    }
+    map
+}
