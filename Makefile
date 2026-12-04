@@ -65,7 +65,7 @@ INSTALL_ROOT := $(if $(DESTDIR),$(DESTDIR)/$(PREFIX),$(PREFIX))
         compose-build compose-up compose-down compose-shell compose-init \
         uninstall clean distclean help
 
-all: build
+all: help
 
 ##@ Build
 
