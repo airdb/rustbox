@@ -1,0 +1,59 @@
+# RustBox Docker Compose configuration
+#
+# Common commands:
+#   docker compose build                        # Build rustbox and rustbox-init images
+#   docker compose run --rm rustbox             # Interactive BusyBox-style shell
+#   docker compose up rustbox-init              # Boot rustbox-init as real PID 1
+#   docker compose kill -s HUP rustbox-init     # Live-reload /etc/inittab via SIGHUP
+#   docker compose --profile minimal build      # Build trimmed init + shell image
+
+services:
+  rustbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        FEATURES: ${FEATURES:-}
+        NO_DEFAULT_FEATURES: ${NO_DEFAULT_FEATURES:-0}
+    image: ${IMAGE_NAME:-rustbox}:${IMAGE_TAG:-latest}
+    container_name: rustbox-shell
+    stdin_open: true
+    tty: true
+    working_dir: /root
+    volumes:
+      - ./examples:/examples:ro
+
+  rustbox-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: init
+      args:
+        FEATURES: ${FEATURES:-}
+        NO_DEFAULT_FEATURES: ${NO_DEFAULT_FEATURES:-0}
+    image: ${IMAGE_NAME:-rustbox}:init
+    container_name: rustbox-init
+    # Explicitly disable Docker's built-in tini so rustbox-init runs as PID 1.
+    init: false
+    stdin_open: true
+    tty: true
+    stop_signal: SIGTERM
+    stop_grace_period: 5s
+    volumes:
+      - ./examples/inittab.docker:/etc/inittab:ro
+
+  rustbox-minimal:
+    profiles: ["minimal"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        NO_DEFAULT_FEATURES: "1"
+        FEATURES: "init,shell"
+    image: ${IMAGE_NAME:-rustbox}:minimal
+    container_name: rustbox-minimal
+    stdin_open: true
+    tty: true
+    working_dir: /root

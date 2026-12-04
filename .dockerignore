@@ -1,0 +1,5 @@
+/target
+/_install
+/*.cpio.gz
+.git
+.gitignore

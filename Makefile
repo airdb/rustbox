@@ -22,6 +22,11 @@ PREFIX              ?= _install
 DESTDIR             ?=
 LINK_FLAG           ?= -s
 INITRAMFS_OUT       ?= rustbox-initramfs.cpio.gz
+DOCKER              ?= docker
+COMPOSE             ?= $(DOCKER) compose
+IMAGE_NAME          ?= rustbox
+IMAGE_TAG           ?= latest
+DOCKER_TARGET       ?= runtime
 
 CARGO_FLAGS := -p rustbox
 ifeq ($(PROFILE),release)
@@ -56,6 +61,8 @@ INSTALL_ROOT := $(if $(DESTDIR),$(DESTDIR)/$(PREFIX),$(PREFIX))
         test check fmt fmt-check clippy \
         list list-full demo-init \
         install rootfs initramfs \
+        docker-build docker-build-init docker-run docker-run-init \
+        compose-build compose-up compose-down compose-shell compose-init \
         uninstall clean distclean help
 
 all: build
@@ -165,6 +172,39 @@ initramfs: rootfs ## Package rootfs into a bootable gzipped newc cpio archive (I
 	(cd "$(INSTALL_ROOT)" && find . -print0 | cpio -0 -o -H newc 2>/dev/null | gzip -9 > "$$out_abs")
 	@ls -lh "$(INITRAMFS_OUT)"
 
+##@ Docker
+
+docker-build: ## Build FROM scratch Docker image (IMAGE_NAME:IMAGE_TAG, respects FEATURES/NO_DEFAULT_FEATURES)
+	$(DOCKER) build \
+		--target "$(DOCKER_TARGET)" \
+		--build-arg "FEATURES=$(FEATURES)" \
+		--build-arg "NO_DEFAULT_FEATURES=$(NO_DEFAULT_FEATURES)" \
+		-t "$(IMAGE_NAME):$(IMAGE_TAG)" .
+
+docker-build-init: ## Build FROM scratch Docker image with /sbin/init as PID 1 ENTRYPOINT
+	@$(MAKE) docker-build DOCKER_TARGET=init IMAGE_TAG=init
+
+docker-run: ## Run an interactive shell inside the built Docker image
+	$(DOCKER) run --rm -it "$(IMAGE_NAME):$(IMAGE_TAG)"
+
+docker-run-init: ## Boot rustbox-init as PID 1 inside a Docker container
+	$(DOCKER) run --rm -it "$(IMAGE_NAME):init"
+
+compose-build: ## Build all default Docker Compose services
+	$(COMPOSE) build
+
+compose-up: ## Start rustbox-init as PID 1 via Docker Compose
+	$(COMPOSE) up rustbox-init
+
+compose-down: ## Stop and remove Docker Compose containers
+	$(COMPOSE) down
+
+compose-shell: ## Launch an interactive RustBox shell via Docker Compose
+	$(COMPOSE) run --rm rustbox
+
+compose-init: ## Launch an interactive rustbox-init PID 1 container via Docker Compose
+	$(COMPOSE) run --rm rustbox-init
+
 ##@ Cleanup
 
 uninstall: ## Remove installed directory (PREFIX)
@@ -188,6 +228,7 @@ help: ## Display this help message
 	@echo "  NO_DEFAULT_FEATURES=$(NO_DEFAULT_FEATURES) (set 1 to disable default features)"
 	@echo "  LINK_FLAG=$(LINK_FLAG) (-s for symlinks, empty for hardlinks)"
 	@echo "  INITRAMFS_OUT=$(INITRAMFS_OUT)"
+	@echo "  IMAGE_NAME=$(IMAGE_NAME) IMAGE_TAG=$(IMAGE_TAG) DOCKER_TARGET=$(DOCKER_TARGET)"
 	@echo ""
 	@awk 'BEGIN {FS = ":.*##"} \
 		/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } \

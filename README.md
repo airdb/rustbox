@@ -160,3 +160,57 @@ rustbox init --no-pid1-check --verbose -f examples/inittab.local
 # 3. 在另一个终端通过 rustbox reboot 发送重启信号，触发 shutdown 钩子并优雅退出
 RUSTBOX_INIT_PID=<上面输出的pid> rustbox reboot -n
 ```
+
+---
+
+## 打包为 Docker 镜像（`FROM scratch`）
+
+项目提供了多阶段 [Dockerfile](Dockerfile)（在 `rust:1-alpine` 中静态链接 musl 二进制，最终产物直接 `FROM scratch`，不包含任何外部操作系统层）：
+
+```bash
+# 1. 构建默认 BusyBox 风格镜像（CMD ["/bin/sh"]）
+docker build -t rustbox:latest .
+docker run --rm -it rustbox:latest
+
+# 2. 构建以 rustbox-init 作为 PID 1 启动的容器镜像
+docker build --target init -t rustbox:init .
+docker run --rm -it rustbox:init
+
+# 3. 构建裁剪版（仅 init + brush shell）
+docker build --build-arg NO_DEFAULT_FEATURES=1 --build-arg FEATURES=init,shell -t rustbox:minimal .
+
+# 4. 多架构构建（amd64 + arm64）
+docker buildx build --platform linux/amd64,linux/arm64 -t rustbox:latest .
+
+# 也可直接通过 Makefile 快捷执行：
+make docker-build
+make docker-run
+make docker-build-init
+make docker-run-init
+```
+
+### 使用 Docker Compose
+
+已提供 [compose.yaml](compose.yaml)（包含 `rustbox`、`rustbox-init` 与 `minimal` profile 下的 `rustbox-minimal` 三个服务）：
+
+```bash
+# 构建镜像
+docker compose build
+
+# 启动交互式 BusyBox 风格 Shell
+docker compose run --rm rustbox
+
+# 以 rustbox-init 作为真实 PID 1 启动容器（挂载 examples/inittab.docker 到 /etc/inittab）
+docker compose up rustbox-init
+# 修改 examples/inittab.docker 后发送 SIGHUP 测试热重载：
+docker compose kill -s HUP rustbox-init
+
+# 构建并运行裁剪版（init + brush）
+docker compose --profile minimal run --rm rustbox-minimal
+
+# Makefile 快捷方式：
+make compose-build
+make compose-shell
+make compose-init
+make compose-down
+```

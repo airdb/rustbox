@@ -1,0 +1,7 @@
+# Container-friendly /etc/inittab for running RustBox init as PID 1 inside Docker.
+# Usage: docker run --rm -it rustbox:init
+
+::sysinit:/bin/echo [rustbox-init] container PID 1 booted
+::respawn:-/bin/sh
+::ctrlaltdel:/sbin/reboot -n
+::shutdown:/bin/echo [rustbox-init] container shutting down gracefully
