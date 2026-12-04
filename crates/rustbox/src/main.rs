@@ -153,6 +153,8 @@ fn print_version(applets: &[Applet]) {
     parts.push("reubeno/brush");
     #[cfg(feature = "init")]
     parts.push("rustbox-init");
+    #[cfg(feature = "apt")]
+    parts.push("rustbox-apt");
 
     println!(
         "RustBox v{VERSION} (multi-call binary: {}, {} applets)",

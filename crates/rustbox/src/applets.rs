@@ -11,6 +11,7 @@ pub enum AppletCategory {
     Coreutils,
     Shell,
     Init,
+    Apt,
 }
 
 /// Standard BusyBox / FHS installation directory for `--list-full` and `--install`.
@@ -128,6 +129,34 @@ pub fn all_applets() -> Vec<Applet> {
             install_dir: InstallDir::Sbin,
             category: AppletCategory::Init,
             kind: AppletKind::Direct(rustbox_init::reboot_main),
+        });
+    }
+
+    #[cfg(feature = "apt")]
+    {
+        applets.push(Applet {
+            name: "apt",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::apt_main),
+        });
+        applets.push(Applet {
+            name: "apt-get",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::apt_get_main),
+        });
+        applets.push(Applet {
+            name: "dpkg",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::dpkg_main),
+        });
+        applets.push(Applet {
+            name: "update-alternatives",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::update_alternatives_main),
         });
     }
 

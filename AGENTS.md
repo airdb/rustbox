@@ -13,8 +13,9 @@ This document provides concise architectural context, invariants, and workflows 
 | **Coreutils** | `uutils/coreutils` (`uu_*` `0.13.0`, `uucore` `0.13.0`) | 103 common, Tier-1, and Unix utilities (`ls`, `cat`, `cp`, `chmod`, `chroot`, `sha256sum`, `stat`, `stty`, `[`, etc.) |
 | **Shell** | `reubeno/brush` (`brush-shell` `0.5.0`) | `sh`, `ash`, `bash`, `brush` — with all RustBox applets wired as bundled shims |
 | **Init Suite** | `crates/rustbox-init` (native to this repo) | `init`, `linuxrc`, `halt`, `poweroff`, `reboot` |
+| **APT / dpkg** | `crates/rustbox-apt` (native pure-Rust to this repo) | `apt`, `apt-get`, `dpkg`, `update-alternatives` — Deb822/sources.list, SHA256 verify, resolver, `.deb` (`ar`+`tar`+`gz`/`xz`/`zst`) |
 
-Total default build: **112 applets** in one binary.
+Total default build: **116 applets** in one binary.
 
 ---
 

@@ -5,6 +5,7 @@
 1. **[`uutils/coreutils`](https://github.com/uutils/coreutils)**（`v0.13.0`）：100+ 跨平台与 Unix 核心工具（`ls`, `cat`, `cp`, `mv`, `rm`, `chmod`, `chown`, `chroot`, `sha256sum`, `dd`, `df`, `du`, `stat`, `stty`, `timeout`, `[` 等）。
 2. **[`reubeno/brush`](https://github.com/reubeno/brush)**（`v0.5.0`）：POSIX / Bash 兼容的现代 Rust Shell，提供 `sh`、`ash`、`bash`、`brush` 四个入口，并将 RustBox 的全部内建 applet 接入 `brush_shell::bundled`——即使在没有任何 `/bin` 软链接的空 `PATH` 容器里，Shell 内部也能直接调用全部 RustBox 命令。
 3. **`rustbox-init`**（本项目原生实现）：完整复刻 BusyBox `init/init.c` 与 `init/halt.c` 语义的 PID 1 初始化进程及电源管理工具（`init`、`linuxrc`、`halt`、`poweroff`、`reboot`）。
+4. **`rustbox-apt`**（本项目原生纯 Rust 实现）：轻量级 APT / dpkg 客户端（`apt`、`apt-get`、`dpkg`），内置 `rustls + webpki-roots` 根证书，支持 `sources.list` / Deb822 `.sources`、SHA256 校验、依赖解析、纯 Rust `.deb`（`gz`/`xz`/`zst`）解包与 `/var/lib/dpkg/status` 数据库管理，可在 `FROM scratch` 镜像里直接拉取并安装 Debian 软件包。
 
 ---
 
@@ -80,6 +81,7 @@ cargo build --release --no-default-features --features init
 - `coreutils`（包含 `coreutils-common`、`coreutils-tier1`、`coreutils-unix`）
 - `shell`（`brush-shell`：`sh` / `ash` / `bash` / `brush`）
 - `init`（`rustbox-init`：`init` / `linuxrc` / `halt` / `poweroff` / `reboot`）
+- `apt`（`rustbox-apt`：`apt` / `apt-get` / `dpkg`）
 
 ---
 

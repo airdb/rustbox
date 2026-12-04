@@ -1,0 +1,407 @@
+//! Pure-Rust `.deb` package reader and filesystem extractor.
+//!
+//! A Debian `.deb` package is a standard Unix `ar` archive containing:
+//! 1. `debian-binary` (format version, typically `2.0\n`)
+//! 2. `control.tar.{gz,xz,zst,}` (package metadata `./control` and maintainer scripts)
+//! 3. `data.tar.{gz,xz,zst,}` (payload files extracted into `config.root_dir`)
+
+use std::fs::{self, File};
+use std::io::{self, BufReader, Cursor, Read};
+use std::os::unix::fs::{self as unix_fs, PermissionsExt};
+use std::path::Path;
+use std::process::Command;
+
+use flate2::read::GzDecoder;
+use ruzstd::decoding::StreamingDecoder;
+use tar::{Archive as TarArchive, EntryType};
+
+use crate::config::AptConfig;
+use crate::db::{DpkgDb, sanitize_archive_path};
+use crate::deb822::{Stanza, parse_stanzas};
+
+/// Parsed metadata and extracted file manifest from installing a `.deb` package.
+#[derive(Debug)]
+pub struct InstallReport {
+    pub package: String,
+    pub version: String,
+    pub files_extracted: usize,
+    pub postinst_path: Option<std::path::PathBuf>,
+}
+
+/// Inspect and extract a `.deb` archive into `config.root_dir`, updating `db`,
+/// and immediately run post-install configuration hooks.
+pub fn install_deb(
+    config: &AptConfig,
+    db: &mut DpkgDb,
+    deb_path: &Path,
+) -> io::Result<InstallReport> {
+    let report = unpack_deb(config, db, deb_path)?;
+    configure_packages(config, std::slice::from_ref(&report));
+    Ok(report)
+}
+
+/// Unpack a `.deb` archive into `config.root_dir` and update `db` without running
+/// `postinst` hooks yet. Call [`configure_packages`] once all `.deb`s in a batch are unpacked.
+pub fn unpack_deb(
+    config: &AptConfig,
+    db: &mut DpkgDb,
+    deb_path: &Path,
+) -> io::Result<InstallReport> {
+    let file = File::open(deb_path)?;
+    let mut archive = ar::Archive::new(BufReader::new(file));
+
+    let mut control_bytes: Option<(String, Vec<u8>)> = None;
+    let mut data_bytes: Option<(String, Vec<u8>)> = None;
+
+    while let Some(entry_res) = archive.next_entry() {
+        let mut entry = entry_res?;
+        let name = String::from_utf8_lossy(entry.header().identifier())
+            .trim_end_matches('/')
+            .to_string();
+
+        if name.starts_with("control.tar") {
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf)?;
+            control_bytes = Some((name, buf));
+        } else if name.starts_with("data.tar") {
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf)?;
+            data_bytes = Some((name, buf));
+        }
+    }
+
+    let (control_name, control_raw) = control_bytes.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("'{}' is missing control.tar.*", deb_path.display()),
+        )
+    })?;
+    let (data_name, data_raw) = data_bytes.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("'{}' is missing data.tar.*", deb_path.display()),
+        )
+    })?;
+
+    // 1. Parse control.tar.* (extract `./control` and maintainer scripts).
+    let control_tar = decompress_by_name(&control_name, &control_raw)?;
+    let (control_stanza, scripts) = read_control_tar(&control_tar)?;
+
+    let pkg_name = control_stanza
+        .get("Package")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "control missing Package field"))?
+        .to_string();
+    let pkg_ver = control_stanza.get("Version").unwrap_or("0").to_string();
+
+    // 2. Save maintainer scripts under /var/lib/dpkg/info/<pkg>.<script>.
+    fs::create_dir_all(config.dpkg_info_dir())?;
+    let mut postinst_path = None;
+    for (script_name, script_bytes) in scripts {
+        let dest = config.dpkg_info_dir().join(format!("{pkg_name}.{script_name}"));
+        fs::write(&dest, &script_bytes)?;
+        let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
+        if script_name == "postinst" {
+            postinst_path = Some(dest);
+        }
+    }
+
+    // 3. Extract data.tar.* into config.root_dir.
+    let data_tar = decompress_by_name(&data_name, &data_raw)?;
+    let installed_files = extract_data_tar(config, &data_tar)?;
+    let files_extracted = installed_files.len();
+
+    // 4. Record in /var/lib/dpkg/status and /var/lib/dpkg/info/<pkg>.list.
+    db.record_install(config, control_stanza, &installed_files)?;
+
+    Ok(InstallReport {
+        package: pkg_name,
+        version: pkg_ver,
+        files_extracted,
+        postinst_path,
+    })
+}
+
+/// Run `/sbin/ldconfig` (if present) and `postinst configure` for a batch of unpacked packages.
+/// Returns the names of any packages whose `postinst` exited with a non-zero status.
+pub fn configure_packages(config: &AptConfig, reports: &[InstallReport]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if config.no_scripts || config.root_dir != Path::new("/") {
+        return warnings;
+    }
+
+    refresh_ldconfig();
+
+    for rep in reports {
+        if let Some(ref script) = rep.postinst_path {
+            println!("Setting up {} ({}) ...", rep.package, rep.version);
+            if !run_maint_script(&rep.package, "postinst", script, "configure", config.verbose) {
+                warnings.push(rep.package.clone());
+            }
+        }
+    }
+
+    if !warnings.is_empty() {
+        eprintln!(
+            "W: {} package(s) reported warnings during postinst ({}).\n\
+             \x20  If a script failed due to missing Debian Essential tools (e.g. sed, grep, find), run:\n\
+             \x20    apt bootstrap -y && dpkg --configure -a",
+            warnings.len(),
+            warnings.join(", ")
+        );
+    }
+
+    warnings
+}
+
+/// Run `postinst configure` for an already-installed package (used by `dpkg --configure`).
+pub fn configure_installed_package(config: &AptConfig, pkg_name: &str, version: &str) -> bool {
+    if config.no_scripts || config.root_dir != Path::new("/") {
+        return true;
+    }
+    refresh_ldconfig();
+    let script = config.dpkg_info_dir().join(format!("{pkg_name}.postinst"));
+    if script.is_file() {
+        println!("Setting up {pkg_name} ({version}) ...");
+        return run_maint_script(pkg_name, "postinst", &script, "configure", config.verbose);
+    }
+    true
+}
+
+/// Run `prerm remove` for a package before deleting its files (best-effort).
+pub fn run_prerm(config: &AptConfig, pkg_name: &str) {
+    if config.no_scripts || config.root_dir != Path::new("/") {
+        return;
+    }
+    let script = config.dpkg_info_dir().join(format!("{pkg_name}.prerm"));
+    if script.is_file() {
+        let _ = run_maint_script(pkg_name, "prerm", &script, "remove", config.verbose);
+    }
+}
+
+/// Decompress a `.gz`, `.xz`, `.lzma`, `.zst`, or uncompressed payload based on filename extension.
+pub fn decompress_by_name(name: &str, raw: &[u8]) -> io::Result<Vec<u8>> {
+    if name.ends_with(".gz") {
+        let mut decoder = GzDecoder::new(Cursor::new(raw));
+        let mut out = Vec::new();
+        decoder.read_to_end(&mut out)?;
+        Ok(out)
+    } else if name.ends_with(".xz") {
+        let mut reader = BufReader::new(Cursor::new(raw));
+        let mut out = Vec::new();
+        lzma_rs::xz_decompress(&mut reader, &mut out)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("xz decode error: {e}")))?;
+        Ok(out)
+    } else if name.ends_with(".lzma") {
+        let mut reader = BufReader::new(Cursor::new(raw));
+        let mut out = Vec::new();
+        lzma_rs::lzma_decompress(&mut reader, &mut out)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("lzma decode error: {e}")))?;
+        Ok(out)
+    } else if name.ends_with(".zst") {
+        let mut decoder = StreamingDecoder::new(Cursor::new(raw)).map_err(|e| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("zstd init error: {e}"))
+        })?;
+        let mut out = Vec::new();
+        decoder.read_to_end(&mut out)?;
+        Ok(out)
+    } else {
+        Ok(raw.to_vec())
+    }
+}
+
+fn read_control_tar(tar_bytes: &[u8]) -> io::Result<(Stanza, Vec<(String, Vec<u8>)>)> {
+    let mut tar = TarArchive::new(Cursor::new(tar_bytes));
+    let mut control_stanza: Option<Stanza> = None;
+    let mut scripts = Vec::new();
+
+    for entry_res in tar.entries()? {
+        let mut entry = entry_res?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry.path()?.into_owned();
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+
+        if fname == "control" {
+            let mut text = String::new();
+            entry.read_to_string(&mut text)?;
+            control_stanza = parse_stanzas(&text).into_iter().next();
+        } else if matches!(fname, "preinst" | "postinst" | "prerm" | "postrm" | "conffiles") {
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data)?;
+            scripts.push((fname.to_string(), data));
+        }
+    }
+
+    let stanza = control_stanza.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "control archive did not contain a valid control file",
+        )
+    })?;
+    Ok((stanza, scripts))
+}
+
+/// Core RustBox paths that `.deb` extraction must never overwrite so RustBox's
+/// multi-call binary, PID 1 init, and pure-Rust APT/dpkg stack remain intact.
+fn is_protected_rustbox_path(rel: &str) -> bool {
+    matches!(
+        rel,
+        "bin/rustbox"
+            | "sbin/init"
+            | "usr/bin/apt"
+            | "usr/bin/apt-get"
+            | "usr/bin/dpkg"
+            | "usr/bin/update-alternatives"
+    )
+}
+
+fn extract_data_tar(config: &AptConfig, tar_bytes: &[u8]) -> io::Result<Vec<String>> {
+    let mut tar = TarArchive::new(Cursor::new(tar_bytes));
+    let mut installed_files = Vec::new();
+
+    for entry_res in tar.entries()? {
+        let mut entry = entry_res?;
+        let raw_path = entry.path()?.into_owned();
+        let Some(rel_path) = sanitize_archive_path(&raw_path) else {
+            continue;
+        };
+        let rel_str = rel_path.to_string_lossy().into_owned();
+
+        // Never overwrite the running RustBox binary or its core init/apt/dpkg entrypoints.
+        if is_protected_rustbox_path(&rel_str) {
+            eprintln!("rustbox-apt: preserving /{rel_str} (skipped overwrite)");
+            continue;
+        }
+
+        let dst = config.root_dir.join(&rel_path);
+        let entry_type = entry.header().entry_type();
+        let mode = entry.header().mode().unwrap_or(0o644);
+
+        match entry_type {
+            EntryType::Directory => {
+                // Respect Debian usrmerge symlinked directories (e.g. `/lib -> usr/lib`):
+                // if `dst` already exists as a symlink to a directory, do NOT replace it!
+                if let Ok(meta) = fs::symlink_metadata(&dst) {
+                    if meta.file_type().is_symlink() {
+                        if let Ok(target_meta) = fs::metadata(&dst)
+                            && target_meta.is_dir()
+                        {
+                            installed_files.push(rel_str);
+                            continue;
+                        }
+                    } else if meta.is_dir() {
+                        installed_files.push(rel_str);
+                        continue;
+                    }
+                }
+                fs::create_dir_all(&dst)?;
+                installed_files.push(rel_str);
+            }
+            EntryType::Regular | EntryType::Continuous => {
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                if let Ok(meta) = fs::symlink_metadata(&dst)
+                    && (meta.is_file() || meta.file_type().is_symlink())
+                {
+                    let _ = fs::remove_file(&dst);
+                }
+                let mut out = File::create(&dst)?;
+                io::copy(&mut entry, &mut out)?;
+                let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(mode & 0o7777));
+                installed_files.push(rel_str);
+            }
+            EntryType::Symlink => {
+                if let Some(link_target) = entry.link_name()? {
+                    if let Some(parent) = dst.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    if let Ok(meta) = fs::symlink_metadata(&dst) {
+                        if meta.is_dir() && !meta.file_type().is_symlink() {
+                            // Do not clobber an existing real directory with a symlink.
+                            continue;
+                        }
+                        let _ = fs::remove_file(&dst);
+                    }
+                    unix_fs::symlink(&link_target, &dst)?;
+                    installed_files.push(rel_str);
+                }
+            }
+            EntryType::Link => {
+                if let Some(link_target) = entry.link_name()?
+                    && let Some(clean_target) = sanitize_archive_path(&link_target)
+                {
+                    if let Some(parent) = dst.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    let src = config.root_dir.join(clean_target);
+                    if dst.symlink_metadata().is_ok() {
+                        let _ = fs::remove_file(&dst);
+                    }
+                    if src.exists() {
+                        fs::hard_link(&src, &dst)?;
+                        installed_files.push(rel_str);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(installed_files)
+}
+
+fn refresh_ldconfig() {
+    for ldconfig in ["/sbin/ldconfig", "/usr/sbin/ldconfig"] {
+        if Path::new(ldconfig).is_file() {
+            let _ = Command::new(ldconfig).status();
+            break;
+        }
+    }
+}
+
+fn run_maint_script(
+    pkg_name: &str,
+    script_kind: &str,
+    script_path: &Path,
+    action: &str,
+    verbose: bool,
+) -> bool {
+    if !script_path.is_file() {
+        return true;
+    }
+    if verbose {
+        eprintln!("rustbox-apt: running {script_kind} ({action}) for {pkg_name}");
+    }
+    let status = Command::new("/bin/sh")
+        .arg(script_path)
+        .arg(action)
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .env("DPKG_MAINTSCRIPT_PACKAGE", pkg_name)
+        .env("DPKG_MAINTSCRIPT_NAME", script_kind)
+        .status();
+
+    match status {
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            if verbose {
+                eprintln!(
+                    "rustbox-apt: warning: {script_kind} for '{pkg_name}' exited with {s} (continuing)"
+                );
+            }
+            false
+        }
+        Err(err) => {
+            if verbose {
+                eprintln!(
+                    "rustbox-apt: warning: could not run {script_kind} for '{pkg_name}': {err}"
+                );
+            }
+            false
+        }
+    }
+}
