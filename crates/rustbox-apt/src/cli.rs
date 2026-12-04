@@ -113,6 +113,7 @@ pub fn run_apt(args: Vec<OsString>, prog: &str) -> i32 {
         "info" => cmd_info(&config, rest, files_only),
         "files" => cmd_info(&config, rest, true),
         "outdated" => cmd_outdated(&config),
+        "command-not-found" | "cnf" => return cmd_command_not_found(&config, rest),
         "list" => cmd_list(&config, installed_only, essential_only),
         "clean" => cmd_clean(&config),
         other => {
@@ -765,6 +766,69 @@ fn cmd_outdated(config: &AptConfig) -> io::Result<()> {
     Ok(())
 }
 
+/// Look up an unknown executable in the APT `Contents` index and install its package if found.
+/// Returns `127` silently if not found in any configured repository (preserving `command not found`).
+fn cmd_command_not_found(config: &AptConfig, args: &[String]) -> i32 {
+    let Some(bin_name) = args.first().map(String::as_str) else {
+        return 127;
+    };
+    if bin_name.is_empty() || bin_name.contains('/') || bin_name.starts_with('-') {
+        return 127;
+    }
+
+    if !repo::has_cached_contents(config) {
+        // Fetch file contents index once on demand; stay silent and return 127 if offline.
+        if repo::update_contents(config).unwrap_or(0) == 0 {
+            return 127;
+        }
+    }
+
+    let Ok(matches) = repo::resolve_binary_packages(config, bin_name) else {
+        return 127;
+    };
+    let Some(best) = matches.first() else {
+        return 127;
+    };
+
+    let db = DpkgDb::load(config).unwrap_or_default();
+    if db.is_installed(&best.package) {
+        return 127;
+    }
+
+    if matches.len() > 1 {
+        let others: Vec<&str> = matches
+            .iter()
+            .skip(1)
+            .take(3)
+            .map(|m| m.package.as_str())
+            .collect();
+        println!(
+            "{bin_name}: not found, available in package '{}' (also in: {})",
+            best.package,
+            others.join(", ")
+        );
+    } else {
+        println!("{bin_name}: not found, available in package '{}'", best.package);
+    }
+
+    // Ensure the Packages index is available before resolving dependencies.
+    let index_empty = repo::load_index(config)
+        .map(|idx| idx.packages.is_empty())
+        .unwrap_or(true);
+    if index_empty && let Err(err) = cmd_update(config, false) {
+        eprintln!("E: {err}");
+        return 100;
+    }
+
+    match cmd_install(config, std::slice::from_ref(&best.package)) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("E: {err}");
+            100
+        }
+    }
+}
+
 fn cmd_list(config: &AptConfig, installed_only: bool, essential_only: bool) -> io::Result<()> {
     let db = DpkgDb::load(config)?;
 
@@ -840,6 +904,7 @@ fn print_apt_usage(prog: &str) {
          \x20 info [-L] PKG...    Show package info and installed files (like dpkg -L)\n\
          \x20 files PKG...        List files installed by PKG (alias for info -L)\n\
          \x20 outdated            Show installed packages that have newer versions available\n\
+         \x20 command-not-found B Find and install package providing binary B (exit 127 if absent)\n\
          \x20 list [FLAGS]        List packages (--installed | --essential)\n\
          \x20 clean               Remove cached .deb files from /var/cache/apt/archives\n\
          \n\

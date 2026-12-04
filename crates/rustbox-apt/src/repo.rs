@@ -511,6 +511,52 @@ pub fn search_contents(
     Ok(results)
 }
 
+/// Find and rank packages providing executable `bin_name` (used by `apt command-not-found`).
+///
+/// Ranking prefers:
+/// 1. Package name identical to `bin_name` (e.g. `vim`, `jq`, `curl`)
+/// 2. Exact binary path match (e.g. `/usr/sbin/ifconfig` -> `net-tools`)
+/// 3. Standard/non-GUI/non-debug packages over `-gtk*`/`-dbg`/`-dev`/`-tiny`/`-traditional` variants
+pub fn resolve_binary_packages(config: &AptConfig, bin_name: &str) -> io::Result<Vec<ContentMatch>> {
+    let mut matches = search_contents(config, bin_name, true)?;
+    matches.sort_by(|a, b| {
+        binary_match_rank(a, bin_name)
+            .cmp(&binary_match_rank(b, bin_name))
+            .then_with(|| a.package.len().cmp(&b.package.len()))
+            .then_with(|| a.package.cmp(&b.package))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    // Deduplicate by package name, keeping the highest-ranked path per package.
+    let mut seen_pkgs = BTreeSet::new();
+    matches.retain(|m| seen_pkgs.insert(m.package.clone()));
+    Ok(matches)
+}
+
+fn binary_match_rank(m: &ContentMatch, bin_name: &str) -> (u8, u8) {
+    let is_secondary_variant = m.package.ends_with("-dbg")
+        || m.package.ends_with("-dev")
+        || m.package.ends_with("-tiny")
+        || m.package.ends_with("-nox")
+        || m.package.ends_with("-athena")
+        || m.package.ends_with("-traditional")
+        || m.package.contains("-gtk");
+
+    let primary = if m.package == bin_name {
+        0
+    } else if m.exact && !is_secondary_variant {
+        1
+    } else if m.exact {
+        2
+    } else if !is_secondary_variant {
+        3
+    } else {
+        4
+    };
+    let secondary = u8::from(is_secondary_variant);
+    (primary, secondary)
+}
+
 fn scan_contents_reader<R: BufRead>(
     mut reader: R,
     needle: &str,
