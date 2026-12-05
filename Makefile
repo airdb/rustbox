@@ -137,15 +137,19 @@ rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative s
 	@mkdir -p "$(INSTALL_ROOT)/bin" "$(INSTALL_ROOT)/sbin" \
 	          "$(INSTALL_ROOT)/usr/bin" "$(INSTALL_ROOT)/usr/sbin" \
 	          "$(INSTALL_ROOT)/usr/lib" "$(INSTALL_ROOT)/usr/lib64" \
+	          "$(INSTALL_ROOT)/usr/local/bin" "$(INSTALL_ROOT)/usr/local/sbin" \
+	          "$(INSTALL_ROOT)/usr/local/lib" "$(INSTALL_ROOT)/usr/local/share" \
 	          "$(INSTALL_ROOT)/etc/init.d" "$(INSTALL_ROOT)/etc/apt/sources.list.d" \
 	          "$(INSTALL_ROOT)/etc/alternatives" \
 	          "$(INSTALL_ROOT)/var/lib/apt/lists" "$(INSTALL_ROOT)/var/cache/apt/archives" \
 	          "$(INSTALL_ROOT)/var/lib/dpkg/info" "$(INSTALL_ROOT)/var/lib/dpkg/alternatives" \
-	          "$(INSTALL_ROOT)/dev" "$(INSTALL_ROOT)/proc" "$(INSTALL_ROOT)/sys" \
+	          "$(INSTALL_ROOT)/var/log" "$(INSTALL_ROOT)/var/tmp" "$(INSTALL_ROOT)/var/www" \
+	          "$(INSTALL_ROOT)/run" "$(INSTALL_ROOT)/dev" "$(INSTALL_ROOT)/proc" "$(INSTALL_ROOT)/sys" \
 	          "$(INSTALL_ROOT)/tmp" "$(INSTALL_ROOT)/root"
-	@chmod 1777 "$(INSTALL_ROOT)/tmp"
+	@chmod 1777 "$(INSTALL_ROOT)/tmp" "$(INSTALL_ROOT)/var/tmp"
 	@ln -sf usr/lib "$(INSTALL_ROOT)/lib"
 	@ln -sf usr/lib64 "$(INSTALL_ROOT)/lib64"
+	@ln -sf /run "$(INSTALL_ROOT)/var/run"
 	@touch "$(INSTALL_ROOT)/var/lib/dpkg/status"
 	@cp "$(RUSTBOX_BIN)" "$(INSTALL_ROOT)/bin/rustbox"
 	@chmod 0755 "$(INSTALL_ROOT)/bin/rustbox"
@@ -170,6 +174,9 @@ rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative s
 	@cp examples/motd "$(INSTALL_ROOT)/etc/motd"
 	@cp examples/profile "$(INSTALL_ROOT)/etc/profile"
 	@cp examples/profile "$(INSTALL_ROOT)/etc/bash.bashrc"
+	@cp examples/passwd "$(INSTALL_ROOT)/etc/passwd"
+	@cp examples/group "$(INSTALL_ROOT)/etc/group"
+	@cp examples/nsswitch.conf "$(INSTALL_ROOT)/etc/nsswitch.conf"
 	@printf '#!/bin/sh\nmount -t proc proc /proc 2>/dev/null || true\nmount -t sysfs sysfs /sys 2>/dev/null || true\necho "RustBox rootfs initialized."\n' \
 		> "$(INSTALL_ROOT)/etc/init.d/rcS"
 	@chmod 0755 "$(INSTALL_ROOT)/etc/init.d/rcS"

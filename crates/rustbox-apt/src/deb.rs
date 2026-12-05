@@ -93,13 +93,22 @@ pub fn unpack_deb(
         .to_string();
     let pkg_ver = control_stanza.get("Version").unwrap_or("0").to_string();
 
-    // 2. Save maintainer scripts under /var/lib/dpkg/info/<pkg>.<script>.
+    // 2. Save maintainer scripts & control metadata (`templates`, `config`, `conffiles`, ...)
+    //    under /var/lib/dpkg/info/<pkg>.<file>.
     fs::create_dir_all(config.dpkg_info_dir())?;
     let mut postinst_path = None;
     for (script_name, script_bytes) in scripts {
         let dest = config.dpkg_info_dir().join(format!("{pkg_name}.{script_name}"));
         fs::write(&dest, &script_bytes)?;
-        let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
+        let mode = if matches!(
+            script_name.as_str(),
+            "preinst" | "postinst" | "prerm" | "postrm" | "config"
+        ) {
+            0o755
+        } else {
+            0o644
+        };
+        let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(mode));
         if script_name == "postinst" {
             postinst_path = Some(dest);
         }
@@ -143,10 +152,13 @@ pub fn configure_packages(config: &AptConfig, reports: &[InstallReport]) -> Vec<
     if !warnings.is_empty() {
         eprintln!(
             "W: {} package(s) reported warnings during postinst ({}).\n\
-             \x20  If a script failed due to missing Debian Essential tools (e.g. sed, grep, find), run:\n\
+             \x20  To view full script trace, run:\n\
+             \x20    dpkg -v --configure {}\n\
+             \x20  Or if a Debian Essential tool (e.g. find, awk, tar) is missing:\n\
              \x20    apt bootstrap -y && dpkg --configure -a",
             warnings.len(),
-            warnings.join(", ")
+            warnings.join(", "),
+            warnings.join(" ")
         );
     }
 
@@ -228,7 +240,9 @@ fn read_control_tar(tar_bytes: &[u8]) -> io::Result<(Stanza, Vec<(String, Vec<u8
             let mut text = String::new();
             entry.read_to_string(&mut text)?;
             control_stanza = parse_stanzas(&text).into_iter().next();
-        } else if matches!(fname, "preinst" | "postinst" | "prerm" | "postrm" | "conffiles") {
+        } else if !fname.is_empty() && !fname.contains('/') {
+            // Preserve all control archive files (preinst, postinst, prerm, postrm,
+            // config, templates, conffiles, triggers, shlibs, symbols, md5sums, ...).
             let mut data = Vec::new();
             entry.read_to_end(&mut data)?;
             scripts.push((fname.to_string(), data));
@@ -250,11 +264,15 @@ fn is_protected_rustbox_path(rel: &str) -> bool {
     matches!(
         rel,
         "bin/rustbox"
+            | "bin/systemctl"
             | "sbin/init"
             | "usr/bin/apt"
             | "usr/bin/apt-get"
             | "usr/bin/dpkg"
             | "usr/bin/dpkg-maintscript-helper"
+            | "usr/bin/dpkg-realpath"
+            | "usr/bin/dpkg-statoverride"
+            | "usr/bin/systemctl"
             | "usr/bin/update-alternatives"
     )
 }
@@ -375,33 +393,40 @@ fn run_maint_script(
         return true;
     }
     if verbose {
-        eprintln!("rustbox-apt: running {script_kind} ({action}) for {pkg_name}");
+        eprintln!(
+            "rustbox-apt: running /bin/sh -x {} {action} (pkg={pkg_name})",
+            script_path.display()
+        );
     }
-    let status = Command::new("/bin/sh")
+    let mut cmd = Command::new("/bin/sh");
+    if verbose {
+        cmd.arg("-x");
+        cmd.env("DEBCONF_DEBUG", "developer");
+    }
+    let status = cmd
         .arg(script_path)
         .arg(action)
-        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("DPKG_MAINTSCRIPT_PACKAGE", pkg_name)
         .env("DPKG_MAINTSCRIPT_NAME", script_kind)
+        .env("DPKG_RUNNING_VERSION", "1.22.0")
         .status();
 
     match status {
         Ok(s) if s.success() => true,
         Ok(s) => {
-            if verbose {
-                eprintln!(
-                    "rustbox-apt: warning: {script_kind} for '{pkg_name}' exited with {s} (continuing)"
-                );
-            }
+            eprintln!(
+                "W: {pkg_name}.{script_kind} ({}) exited with {s}",
+                script_path.display()
+            );
             false
         }
         Err(err) => {
-            if verbose {
-                eprintln!(
-                    "rustbox-apt: warning: could not run {script_kind} for '{pkg_name}': {err}"
-                );
-            }
+            eprintln!(
+                "W: could not run {pkg_name}.{script_kind} ({}): {err}",
+                script_path.display()
+            );
             false
         }
     }

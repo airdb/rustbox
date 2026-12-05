@@ -438,3 +438,76 @@ fn apt_outdated_detects_upgradable_packages() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn apt_reinstall_subcommand_unpacks_cached_deb_over_existing_package() {
+    let tmp = unique_temp_dir("reinstall");
+    let root = tmp.join("rootfs");
+    let lists_dir = root.join("var/lib/apt/lists");
+    let archives_dir = root.join("var/cache/apt/archives");
+    let dpkg_dir = root.join("var/lib/dpkg");
+    fs::create_dir_all(&lists_dir).unwrap();
+    fs::create_dir_all(&archives_dir).unwrap();
+    fs::create_dir_all(&dpkg_dir).unwrap();
+
+    // Build a tiny fake .deb for `jq` and place it in the archive cache.
+    let deb_path = archives_dir.join("jq_1.6-2.1_arm64.deb");
+    build_test_deb(
+        &deb_path,
+        "Package: jq\nVersion: 1.6-2.1\nArchitecture: arm64\nDescription: fake jq\n",
+        &[("usr/bin/jq", b"#!/bin/sh\necho jq-reinstalled\n", 0o755)],
+    );
+
+    // Pre-mark `jq` as already installed with a missing/deleted binary.
+    fs::write(
+        dpkg_dir.join("status"),
+        "Package: jq\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.6-2.1\n\n",
+    )
+    .unwrap();
+    fs::write(
+        lists_dir.join("deb.debian.org_Packages"),
+        "X-RustBox-Base-URI: http://deb.debian.org/debian\n\
+         Package: jq\n\
+         Version: 1.6-2.1\n\
+         Architecture: arm64\n\
+         Filename: pool/main/j/jq/jq_1.6-2.1_arm64.deb\n\
+         Size: 100\n\n",
+    )
+    .unwrap();
+
+    let root_arg = format!("--root={}", root.display());
+    assert!(!root.join("usr/bin/jq").exists());
+    assert_eq!(
+        apt_main(os_args(&[
+            "apt",
+            &root_arg,
+            "--arch=arm64",
+            "--no-scripts",
+            "-y",
+            "reinstall",
+            "jq",
+        ])),
+        0
+    );
+    assert!(root.join("usr/bin/jq").is_file());
+
+    // Also verify dpkg --compare-versions handles -nl empty-is-later operators
+    assert_eq!(
+        dpkg_main(os_args(&["dpkg", "--compare-versions", "", "lt", "1.0"])),
+        0
+    );
+    assert_eq!(
+        dpkg_main(os_args(&["dpkg", "--compare-versions", "", "lt-nl", "1.0"])),
+        1
+    );
+    assert_eq!(
+        dpkg_main(os_args(&["dpkg", "--compare-versions", "", "gt-nl", "1.0"])),
+        0
+    );
+    assert_eq!(
+        dpkg_main(os_args(&["dpkg", "--compare-versions", "1.5.70", "lt-nl", "1.5.82"])),
+        0
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

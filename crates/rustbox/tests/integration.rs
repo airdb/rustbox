@@ -56,13 +56,21 @@ fn list_and_version_include_all_subsystems() {
     assert!(names.contains(&"halt"));
     assert!(names.contains(&"poweroff"));
     assert!(names.contains(&"reboot"));
+    assert!(names.contains(&"systemctl"));
+    assert!(!names.contains(&"service"));
 
     // APT / dpkg suite
     assert!(names.contains(&"apt"));
     assert!(names.contains(&"apt-get"));
+    assert!(names.contains(&"deb-systemd-helper"));
+    assert!(names.contains(&"deb-systemd-invoke"));
     assert!(names.contains(&"dpkg"));
     assert!(names.contains(&"dpkg-maintscript-helper"));
+    assert!(names.contains(&"dpkg-realpath"));
+    assert!(names.contains(&"dpkg-statoverride"));
+    assert!(names.contains(&"invoke-rc.d"));
     assert!(names.contains(&"update-alternatives"));
+    assert!(names.contains(&"update-rc.d"));
 
     // Native text utilities
     assert!(names.contains(&"grep"));

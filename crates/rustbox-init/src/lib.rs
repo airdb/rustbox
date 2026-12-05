@@ -1,9 +1,11 @@
-//! `rustbox-init`: BusyBox-compatible PID 1 `init`, `linuxrc`, `halt`, `poweroff`, and `reboot`.
+//! `rustbox-init`: BusyBox-compatible PID 1 `init`, `linuxrc`, `halt`, `poweroff`, `reboot`,
+//! plus container-friendly `systemctl` applet.
 
 pub mod init;
 pub mod inittab;
 pub mod power;
 mod process;
+pub mod service;
 mod signals;
 
 use std::ffi::OsString;
@@ -33,4 +35,9 @@ pub fn poweroff_main(args: Vec<OsString>) -> i32 {
 /// Entry point for the `reboot` applet.
 pub fn reboot_main(args: Vec<OsString>) -> i32 {
     power::run_power_applet(PowerAction::Reboot, args)
+}
+
+/// Entry point for the container-friendly `systemctl` applet.
+pub fn systemctl_main(args: Vec<OsString>) -> i32 {
+    service::systemctl_main(args)
 }

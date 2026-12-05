@@ -37,14 +37,17 @@ RUN set -eux; \
 RUN set -eux; \
     mkdir -p /rootfs/bin /rootfs/sbin /rootfs/usr/bin /rootfs/usr/sbin \
              /rootfs/usr/lib /rootfs/usr/lib64 \
+             /rootfs/usr/local/bin /rootfs/usr/local/sbin /rootfs/usr/local/lib /rootfs/usr/local/share \
              /rootfs/etc/init.d /rootfs/etc/apt/sources.list.d /rootfs/etc/alternatives \
              /rootfs/var/lib/apt/lists /rootfs/var/cache/apt/archives \
              /rootfs/var/lib/dpkg/info /rootfs/var/lib/dpkg/alternatives \
-             /rootfs/dev /rootfs/proc /rootfs/sys \
+             /rootfs/var/log /rootfs/var/tmp /rootfs/var/www \
+             /rootfs/run /rootfs/dev /rootfs/proc /rootfs/sys \
              /rootfs/tmp /rootfs/root; \
-    chmod 1777 /rootfs/tmp; \
+    chmod 1777 /rootfs/tmp /rootfs/var/tmp; \
     ln -sf usr/lib /rootfs/lib; \
     ln -sf usr/lib64 /rootfs/lib64; \
+    ln -sf /run /rootfs/var/run; \
     touch /rootfs/var/lib/dpkg/status; \
     cp /src/rustbox-static /rootfs/bin/rustbox; \
     chmod 0755 /rootfs/bin/rustbox; \
@@ -64,8 +67,9 @@ RUN set -eux; \
     cp /src/examples/motd /rootfs/etc/motd; \
     cp /src/examples/profile /rootfs/etc/profile; \
     cp /src/examples/profile /rootfs/etc/bash.bashrc; \
-    printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n' > /rootfs/etc/passwd; \
-    printf 'root:x:0:\nnogroup:x:65534:\n' > /rootfs/etc/group; \
+    cp /src/examples/passwd /rootfs/etc/passwd; \
+    cp /src/examples/group /rootfs/etc/group; \
+    cp /src/examples/nsswitch.conf /rootfs/etc/nsswitch.conf; \
     printf '127.0.0.1\tlocalhost\n::1\t\tlocalhost\n' > /rootfs/etc/hosts; \
     printf '#!/bin/sh\necho "RustBox container initialized."\n' > /rootfs/etc/init.d/rcS; \
     chmod 0755 /rootfs/etc/init.d/rcS
@@ -77,7 +81,7 @@ FROM scratch AS base
 
 COPY --from=builder /rootfs /
 
-ENV PATH="/sbin:/usr/sbin:/bin:/usr/bin" \
+ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     HOME="/root" \
     SHELL="/bin/sh" \
     USER="root" \

@@ -33,6 +33,36 @@ pub fn dpkg_maintscript_helper_main(args: Vec<OsString>) -> i32 {
     maintscript::run_maintscript_helper(args)
 }
 
+/// Entry point for the `dpkg-realpath` applet.
+pub fn dpkg_realpath_main(args: Vec<OsString>) -> i32 {
+    maintscript::run_dpkg_realpath(args)
+}
+
+/// Entry point for the `dpkg-statoverride` applet.
+pub fn dpkg_statoverride_main(args: Vec<OsString>) -> i32 {
+    maintscript::run_dpkg_statoverride(args)
+}
+
+/// Entry point for the `invoke-rc.d` applet.
+pub fn invoke_rc_d_main(args: Vec<OsString>) -> i32 {
+    maintscript::run_invoke_rc_d(args)
+}
+
+/// Entry point for the `update-rc.d` applet.
+pub fn update_rc_d_main(args: Vec<OsString>) -> i32 {
+    maintscript::run_update_rc_d(args)
+}
+
+/// Entry point for the `deb-systemd-helper` applet.
+pub fn deb_systemd_helper_main(args: Vec<OsString>) -> i32 {
+    maintscript::run_deb_systemd_helper(args)
+}
+
+/// Entry point for the `deb-systemd-invoke` applet.
+pub fn deb_systemd_invoke_main(args: Vec<OsString>) -> i32 {
+    maintscript::run_deb_systemd_invoke(args)
+}
+
 /// Entry point for the `update-alternatives` applet.
 pub fn update_alternatives_main(args: Vec<OsString>) -> i32 {
     alternatives::run_update_alternatives(args)
