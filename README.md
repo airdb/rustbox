@@ -1,11 +1,47 @@
 # RustBox
 
-**RustBox** 是一个用 Rust 构建的 BusyBox 风格多调用单二进制（multi-call binary）工具集。它没有重复造轮子，而是将社区最成熟的三个 Rust 基础组件整合到一个统一的可执行文件中：
+> **安全 · 稳定 · 可定制** —— 面向 **AI Agent / 云端代码沙箱** 与 **极简云原生基础镜像** 的纯 Rust 单二进制用户态底座。
 
-1. **[`uutils/coreutils`](https://github.com/uutils/coreutils)**（`v0.13.0`）：100+ 跨平台与 Unix 核心工具（`ls`, `cat`, `cp`, `mv`, `rm`, `chmod`, `chown`, `chroot`, `sha256sum`, `dd`, `df`, `du`, `stat`, `stty`, `timeout`, `[` 等）。
-2. **[`reubeno/brush`](https://github.com/reubeno/brush)**（`v0.5.0`）：POSIX / Bash 兼容的现代 Rust Shell，提供 `sh`、`ash`、`bash`、`brush` 四个入口，并将 RustBox 的全部内建 applet 接入 `brush_shell::bundled`——即使在没有任何 `/bin` 软链接的空 `PATH` 容器里，Shell 内部也能直接调用全部 RustBox 命令。
-3. **`rustbox-init`**（本项目原生实现）：完整复刻 BusyBox `init/init.c` 与 `init/halt.c` 语义的 PID 1 初始化进程及电源管理工具（`init`、`linuxrc`、`halt`、`poweroff`、`reboot`）。
-4. **`rustbox-apt`**（本项目原生纯 Rust 实现）：轻量级 APT / dpkg 客户端（`apt`、`apt-get`、`dpkg`），内置 `rustls + webpki-roots` 根证书，支持 `sources.list` / Deb822 `.sources`、SHA256 校验、依赖解析、纯 Rust `.deb`（`gz`/`xz`/`zst`）解包与 `/var/lib/dpkg/status` 数据库管理，可在 `FROM scratch` 镜像里直接拉取并安装 Debian 软件包。
+**RustBox** 将 **单静态二进制（`FROM scratch`）**、**Rust 内存安全用户态（128 个常用工具 + Bash + PID 1 `init` + 无 systemd 依赖的 `systemctl`）** 与 **原生 Debian APT 生态（按需装包）** 融合为一体：
+
+- **默认极简**：零外部操作系统依赖，单文件启动，攻击面极小，冷启动快。
+- **按需扩展**：内置纯 Rust `apt` / `dpkg` 与 `command-not-found`，在容器/沙箱内遇到缺失工具（`jq`、`git`、`curl`、`python3`、`nginx` 等）可直接从标准 Debian 源按需安装。
+- **非特权服务管理**：内置无 systemd 依赖的纯 Rust `systemctl`，直接解析 `/lib/systemd/system/*.service`，在普通非特权容器里即可管理服务、查看进程树、内存/CPU 与日志。
+- **模块化裁剪**：通过 Cargo features 像 BusyBox `menuconfig` 一样按需组合，从纯 PID 1 守护器到完整可联网装包的沙箱底座一键构建。
+
+---
+
+## 为什么选择 RustBox？
+
+| 维度 | RustBox (`FROM scratch`) | BusyBox / Alpine | Debian Slim | Distroless |
+| --- | --- | --- | --- | --- |
+| **用户态实现** | 纯 Rust 静态单二进制（内存安全） | C / musl | C / glibc（数百零散文件） | 无 Shell / 无工具 |
+| **默认体积与形态** | 单文件 + 软链接，按 feature 自由裁剪 | 极小 | 较重 | 极小 |
+| **Shell 与核心工具** | 128 个 applets（`uutils` + `brush` bash + `grep`/`sed`） | BusyBox ash + 精简命令 | GNU Coreutils + dash/bash | 无 |
+| **软件包生态** | 直接兼容标准 **Debian `.deb` / APT 源**（按需安装） | Alpine `apk` | Debian `apt` | 无 |
+| **非特权容器 `systemctl`** | **原生支持**（直接解析 `.service` 单元，含状态树与日志） | 不支持 | 报 `not booted with systemd` | 不支持 |
+| **适用场景** | **AI Agent 沙箱、云端代码执行、Debug 容器、MicroVM** | 通用轻量容器 | 传统 Debian 应用 | 纯静态生产运行 |
+
+---
+
+## 典型应用场景
+
+1. **AI Agent / 云端代码沙箱底座**：默认极轻、内存安全、冷启动快；Agent 运行时缺什么命令可通过 `apt` 或 `command-not-found` 按需拉取，需要启动 `nginx` / `redis` 等后台服务时直接用 `systemctl` 管理，无需特权容器。
+2. **极简可裁剪的专用镜像构建基座**：按 Cargo features 精确裁出不同形态——纯 PID 1 僵尸进程回收器（`init`）、脚本运行底座（`init,shell`）或可动态扩展的完整 Debian 兼容镜像（默认全量）。
+3. **Kubernetes / Docker 现场排障工具箱**：作为 `kubectl debug` 临时调试镜像，一键 `apt bootstrap --network -y` 补齐 `ip`、`dig`、`nc`、`ping`、`curl`、`vim`。
+4. **轻量 Linux 发行版 / Initramfs / MicroVM**：内置 `make rootfs` 与 `make initramfs`，单个二进制同时承担 `/sbin/init`、`/bin/bash`、coreutils 与包管理器。
+
+---
+
+## 核心组成（默认 128 个 Applets）
+
+| 子系统 | 来源 / Crate | 提供能力 |
+| --- | --- | --- |
+| **Coreutils** | [`uutils/coreutils`](https://github.com/uutils/coreutils) (`0.13.0`) | 103 个常用及 Unix 核心工具（`ls`、`cat`、`cp`、`chmod`、`chroot`、`sha256sum`、`stat`、`stty`、`[` 等），含容器感知双行 `uptime` |
+| **Shell** | [`reubeno/brush`](https://github.com/reubeno/brush) (`0.5.0`) | `sh`、`ash`、`bash`、`brush` —— 全部内建 applet 注册至 `brush_shell::bundled`，即使 `PATH=""` 也能直接运行 |
+| **Text Utils** | `crates/rustbox/src/{grep,sed}.rs` | 原生纯 Rust `grep`、`egrep`、`fgrep`、`sed`（基于 `regex`，支持 BRE/ERE、`-i` 原地编辑等） |
+| **Init & Service** | `crates/rustbox-init`（原生） | BusyBox 兼容 PID 1 `init`、`linuxrc`、`halt`、`poweroff`、`reboot`，以及无 systemd 依赖的容器版 `systemctl` |
+| **APT / dpkg** | `crates/rustbox-apt`（原生纯 Rust） | `apt`、`apt-get`、`dpkg`、`dpkg-maintscript-helper`、`dpkg-realpath`、`dpkg-statoverride`、`update-alternatives`、`invoke-rc.d`、`update-rc.d`、`deb-systemd-helper`、`deb-systemd-invoke` |
 
 ---
 
@@ -13,83 +49,158 @@
 
 ```text
 rustbox/
-├── Cargo.toml                      # Workspace 配置与 Release 瘦身配置
+├── Cargo.toml                         # Workspace 与 Release 瘦身配置
+├── Dockerfile                         # 多阶段静态 musl 构建 -> FROM scratch（base / init / runtime）
+├── docker-compose.yaml                # rustbox / rustbox-init / rustbox-minimal 服务编排
+├── Makefile                           # 构建、测试、裁剪、rootfs、initramfs 与 Docker 快捷命令
+├── changelog/                         # 按日期记录的迭代变更日志
 ├── examples/
-│   ├── inittab                     # Linux rootfs / initramfs 生产示例 /etc/inittab
-│   └── inittab.local               # macOS / 非 PID 1 本地安全体验用 inittab
+│   ├── inittab / inittab.docker       # Linux rootfs / 容器 PID 1 用 /etc/inittab
+│   ├── inittab.local                  # macOS / 非 PID 1 本地安全体验用 inittab
+│   ├── sources.list                   # 默认 Debian Bookworm APT 源配置
+│   ├── passwd / group / nsswitch.conf # 标准 Debian base-passwd 静态系统账号与解析配置
+│   └── issue / motd / profile         # 系统标识、登录欢迎横幅与 command-not-found Shell Hook
 └── crates/
-    ├── rustbox-init/               # 原生 Rust 实现的 BusyBox init 套件
+    ├── rustbox/                       # 多调用主二进制（集成全部子系统）
     │   └── src/
-    │       ├── inittab.rs          # /etc/inittab 解析器、8 种 action、默认表、命令分词
-    │       ├── signals.rs          # POSIX self-pipe + 原子标志位信号监视器
-    │       ├── process.rs          # 子进程派生、TTY 绑定、askfirst 提示、僵尸回收
-    │       ├── init.rs             # PID 1 状态机（sysinit -> wait -> once -> respawn/reload/shutdown）
-    │       └── power.rs            # halt / poweroff / reboot 与 Linux reboot(2) 系统调用
-    └── rustbox/                    # 多调用主二进制（集成 uutils + brush + rustbox-init）
+    │       ├── main.rs                # --invoke-bundled 快速路径 -> argv[0] -> 子命令分发
+    │       ├── applets.rs             # 统一 Applet 注册表与 FHS 路径映射
+    │       ├── coreutils.rs           # uutils/coreutils v0.13.0 适配层（含本地化与 SIGPIPE）
+    │       ├── shell.rs               # brush-shell 集成与 bundled applet 注入
+    │       ├── uptime.rs              # 容器感知 uptime（宿主机 + 容器双行输出）
+    │       ├── grep.rs / sed.rs       # 纯 Rust grep / sed 文本工具
+    │       └── installer.rs           # BusyBox 风格 --list / --list-full / --install [-s] [DIR]
+    ├── rustbox-init/                  # 单线程异步信号安全的 PID 1 init 与容器版 systemctl
+    │   └── src/
+    │       ├── inittab.rs             # /etc/inittab 解析器、8 种 action、默认表
+    │       ├── signals.rs             # POSIX self-pipe + 原子标志位信号监视器
+    │       ├── process.rs             # 子进程派生、TTY 绑定、askfirst、僵尸回收
+    │       ├── init.rs                # PID 1 状态机（sysinit -> wait -> once -> respawn/reload/shutdown）
+    │       ├── power.rs               # halt / poweroff / reboot 与 Linux reboot(2)
+    │       └── service.rs             # 纯 Rust systemctl（解析 .service 单元、/proc 进程树/内存/CPU/日志）
+    └── rustbox-apt/                   # 纯 Rust APT / dpkg 与 Debian 维护脚本辅助套件
         └── src/
-            ├── main.rs             # --invoke-bundled 快速路径 -> argv[0] 分发 -> 子命令分发
-            ├── applets.rs          # 统一 Applet 注册表与 FHS 路径映射
-            ├── coreutils.rs        # uutils/coreutils v0.13.0 适配层（含本地化与 SIGPIPE 初始化）
-            ├── shell.rs            # brush-shell 集成层与 bundled applet 注入
-            └── installer.rs        # BusyBox 风格 --list / --list-full / --install [-s] [DIR]
+            ├── repo.rs / resolver.rs  # rustls HTTPS 拉源、SHA256 校验、传递依赖解析与 Contents 检索
+            ├── deb.rs / db.rs         # 纯 Rust .deb (gz/xz/zst) 解包、路径保护与 /var/lib/dpkg/status 管理
+            ├── alternatives.rs        # 纯 Rust update-alternatives 实现
+            ├── maintscript.rs         # dpkg-maintscript-helper / dpkg-realpath / dpkg-statoverride / invoke-rc.d 等
+            └── cli.rs                 # apt / apt-get / dpkg CLI（含 bootstrap / reinstall / command-not-found）
 ```
 
 ---
 
-## 快速开始
+## 快速体验（Docker）
+
+### 直接运行预构建镜像（支持 `linux/amd64` & `linux/arm64`）
+
+```bash
+docker run --rm -it airdb/rustbox
+```
+
+进入容器后的典型体验：
+
+```bash
+# 1. 按需更新 Debian 源并安装任意软件（或一键 bootstrap 常用工具集）
+apt update
+apt bootstrap --min --basic --network -y   # 可自由组合: --min | --basic | --network | --full
+apt install -y jq nginx
+apt reinstall jq
+
+# 2. 按二进制/文件名反查 Debian 软件包
+apt search --bin ifconfig
+apt search --file /usr/bin/jq
+
+# 3. 交互式 command-not-found（输入未安装命令自动提示安装）
+#    可通过 RUSTBOX_AUTO_INSTALL=prompt|yes|0 控制行为
+jq --version
+
+# 4. 在普通非特权容器内直接使用 systemctl 管理服务
+systemctl start nginx
+systemctl status nginx      # 显示 Loaded/Active/Docs/Main PID/Tasks/Memory(peak)/CPU/CGroup 进程树与日志
+systemctl reload nginx
+systemctl stop nginx
+systemctl list-units
+```
+
+### 本地构建与双架构发布
+
+```bash
+# 本地单架构快速构建与运行（Docker Compose）
+docker compose build rustbox
+docker compose run --rm rustbox
+
+# 以 rustbox-init 作为真实 PID 1 启动容器
+docker compose up rustbox-init
+docker compose kill -s HUP rustbox-init     # 热重载 /etc/inittab
+
+# 构建裁剪版（仅 init + brush shell）
+docker compose --profile minimal run --rm rustbox-minimal
+
+# 多架构构建并推送（linux/amd64 + linux/arm64）
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  -t airdb/rustbox:latest \
+  --push .
+```
+
+---
+
+## 从源码构建与按需裁剪
 
 ### 构建与测试
 
 ```bash
-# 运行全部单元测试与端到端集成测试
+# 运行全部 37 项单元与集成测试
 cargo test --workspace
 
 # 构建优化后的 Release 单二进制
 cargo build --release
 ```
 
-### 使用 Makefile（推荐，兼容 BusyBox 习惯）
+### Makefile 快捷命令
 
 ```bash
-make help                           # 查看全部可用 target 与变量
-make                                # 构建 release 单二进制（默认）
-make debug                          # 构建 debug 版本
-make test                           # 运行全部单元与集成测试
-make install                        # 安装到 ./_install 并生成全部软链接
-make rootfs                         # 组装自包含最小 Linux rootfs（含 /etc/inittab 与 rcS）
-make initramfs                      # 打包为可启动的 rustbox-initramfs.cpio.gz
-make minimal                        # 仅编译 init + brush（裁剪版）
-make musl-x86_64                    # 交叉编译静态 Linux x86_64-unknown-linux-musl 二进制
+make help          # 查看全部可用 target 与变量
+make               # 构建 release 单二进制（默认）
+make test          # 运行全部单元与集成测试
+make check         # 校验默认及最小化 feature 组合（0 warning）
+make install       # 安装到 ./_install 并生成全部软链接
+make rootfs        # 组装自包含最小 Linux rootfs
+make initramfs     # 打包为可启动的 rustbox-initramfs.cpio.gz
+make minimal       # 仅编译 init + brush（裁剪版）
+make musl-x86_64   # 交叉编译静态 Linux x86_64-unknown-linux-musl 二进制
+make musl-aarch64  # 交叉编译静态 Linux aarch64-unknown-linux-musl 二进制
 ```
 
-### 按需裁剪（类似 BusyBox menuconfig）
-
-通过 Cargo feature flags 自由组合模块：
+### 按需裁剪（Cargo Feature Flags）
 
 ```bash
-# 默认完整版（coreutils + shell + init）
+# 默认完整版（coreutils + shell + init + apt + text，共 128 个 applets）
 cargo build --release
 
-# 极简 init + shell（适合最小化 initramfs）
+# 极简 init + shell（适合最小化 initramfs / 专用脚本镜像）
 cargo build --release --no-default-features --features init,shell
 
-# 仅保留 rustbox-init
+# 仅保留 rustbox-init（极简 PID 1 僵尸进程回收器）
 cargo build --release --no-default-features --features init
+
+# init + apt（最小可装包底座）
+cargo build --release --no-default-features --features init,apt
 ```
 
 可用 features：
-- `coreutils`（包含 `coreutils-common`、`coreutils-tier1`、`coreutils-unix`）
+- `coreutils`（含 `coreutils-common`、`coreutils-tier1`、`coreutils-unix`）
 - `shell`（`brush-shell`：`sh` / `ash` / `bash` / `brush`）
-- `init`（`rustbox-init`：`init` / `linuxrc` / `halt` / `poweroff` / `reboot`）
-- `apt`（`rustbox-apt`：`apt` / `apt-get` / `dpkg`）
+- `init`（`rustbox-init`：`init` / `linuxrc` / `halt` / `poweroff` / `reboot` / `systemctl`）
+- `apt`（`rustbox-apt`：`apt` / `apt-get` / `dpkg` 及全套 Debian 维护脚本辅助工具）
+- `text`（纯 Rust `grep` / `egrep` / `fgrep` / `sed`）
 
 ---
 
-## BusyBox 风格用法
+## BusyBox 风格多调用用法
 
 ```bash
 # 查看版本与所有已编译 applet
-rustbox --help
 rustbox --version
 rustbox --list
 rustbox --list-full
@@ -97,122 +208,43 @@ rustbox --list-full
 # 子命令方式调用
 rustbox ls -la
 rustbox sha256sum Cargo.toml
-rustbox sh -c 'seq 1 5 | tac'
+rustbox sh -c 'printf "b\na\nc\n" | sort | tr a-z A-Z'
 
 # 一键生成标准 rootfs 软链接目录（bin/, sbin/, usr/bin/, usr/sbin/, linuxrc）
 rustbox --install -s /tmp/rustbox-rootfs
-/tmp/rustbox-rootfs/bin/ls -la
-/tmp/rustbox-rootfs/bin/sh -c 'echo hello from rustbox'
-```
 
-在 `rustbox sh` 中，所有 RustBox 内建工具（包括 `uutils` 与 `init` 套件）已自动注册到 `brush` 的 bundled shim 中，即使 `PATH=""` 也能运行：
-
-```bash
-PATH="" rustbox sh -c 'printf "b\na\nc\n" | sort | tr a-z A-Z'
+# 空 PATH 下 brush 内建 shim 依然可用
+PATH="" rustbox sh -c 'printf "b\na\nc\n" | sort | grep -v B | sed "s/^/ok:/"'
 ```
 
 ---
 
 ## `rustbox-init` 详解
 
-`rustbox-init` 完整遵循 BusyBox `init` 的设计哲学（轻量、无 runlevel 负担、基于 `/etc/inittab` 驱动）：
-
-### `/etc/inittab` 格式
-
-```text
-<id>:<runlevels>:<action>:<process>
-```
-
-支持全部 8 种 BusyBox action：
+`rustbox-init` 保持单线程与异步信号安全（仅依赖 `libc`），完整遵循 BusyBox `/etc/inittab` 与信号协议：
 
 | Action | 行为说明 |
 | --- | --- |
-| `sysinit` | 开机最先顺序执行，等待完成后才进入下一阶段 |
+| `sysinit` | 开机最先顺序执行，等待完成后进入下一阶段 |
 | `wait` | 在 `sysinit` 之后顺序执行，等待完成 |
 | `once` | 在 `wait` 之后异步启动，不阻塞 |
 | `respawn` | 常驻守护，退出后自动重启（含快速崩溃退避保护） |
-| `askfirst` | 同 `respawn`，启动前先打印 `Please press Enter to activate this console.` 等待回车 |
-| `ctrlaltdel` | 收到 `SIGINT`（Linux Ctrl+Alt+Del）时同步执行 |
-| `shutdown` | 关机/重启前同步执行的清理任务（如 `swapoff`、`umount`） |
-| `restart` | 收到 `SIGQUIT` 时 `exec` 替换当前 init 进程 |
+| `askfirst` | 同 `respawn`，启动前等待控制台回车激活 |
+| `ctrlaltdel` | 收到 `SIGINT` 时同步执行 |
+| `shutdown` | 关机/重启前同步执行的清理任务 |
+| `restart` | 收到 `SIGQUIT` 时 `exec` 替换当前 PID 1 |
 
-若 `/etc/inittab` 不存在，自动回退到与 BusyBox 一致的内置默认表（`rcS`、`askfirst -/bin/sh`、`ctrlaltdel /sbin/reboot`、`shutdown`、`restart /sbin/init`）。
+信号协议：`SIGINT` (`ctrlaltdel`)、`SIGUSR1` (`halt`)、`SIGUSR2` (`poweroff`)、`SIGTERM` (`reboot`)、`SIGHUP` (热重载 `/etc/inittab`)、`SIGQUIT` (`restart`)、`SIGTSTP`/`SIGCONT` (暂停/恢复 respawn)。
 
-### 信号协议（与 BusyBox `init` 一致）
-
-| 信号 | 触发动作 | 对应命令 |
-| --- | --- | --- |
-| `SIGINT` | 执行 `ctrlaltdel` | Ctrl+Alt+Del |
-| `SIGUSR1` | 优雅停机（Halt） | `halt` |
-| `SIGUSR2` | 优雅断电（PowerOff） | `poweroff` |
-| `SIGTERM` | 优雅重启（Reboot） | `reboot` |
-| `SIGHUP` | 热重载 `/etc/inittab`（保留未变进程、停止已删项、拉起新增项） | `kill -HUP 1` |
-| `SIGQUIT` | 执行 `restart` 替换 PID 1 | `kill -QUIT 1` |
-| `SIGTSTP` / `SIGCONT` | 暂停 / 恢复 respawn 守护 | — |
-
-### 本地安全体验 `init`（无需重启或虚拟机）
+### 本地安全体验 `init`（macOS / Linux 非 PID 1）
 
 ```bash
 # 1. 检查并打印 inittab 执行计划（dry-run）
 rustbox init --dry-run -f examples/inittab.local
 
-# 2. 在非 PID 1 模式下启动受管会话（安全：只管理自身子进程，不调用 kill(-1) 或内核 reboot）
+# 2. 在非 PID 1 模式下启动受管会话（仅管理自身子进程，不会调用 kill(-1) 或内核 reboot）
 rustbox init --no-pid1-check --verbose -f examples/inittab.local
 
-# 3. 在另一个终端通过 rustbox reboot 发送重启信号，触发 shutdown 钩子并优雅退出
+# 3. 另一终端触发优雅重启退出
 RUSTBOX_INIT_PID=<上面输出的pid> rustbox reboot -n
-```
-
----
-
-## 打包为 Docker 镜像（`FROM scratch`）
-
-项目提供了多阶段 [Dockerfile](Dockerfile)（在 `rust:1-alpine` 中静态链接 musl 二进制，最终产物直接 `FROM scratch`，不包含任何外部操作系统层）：
-
-```bash
-# 1. 构建默认 BusyBox 风格镜像（CMD ["/bin/sh"]）
-docker build -t rustbox:latest .
-docker run --rm -it rustbox:latest
-
-# 2. 构建以 rustbox-init 作为 PID 1 启动的容器镜像
-docker build --target init -t rustbox:init .
-docker run --rm -it rustbox:init
-
-# 3. 构建裁剪版（仅 init + brush shell）
-docker build --build-arg NO_DEFAULT_FEATURES=1 --build-arg FEATURES=init,shell -t rustbox:minimal .
-
-# 4. 多架构构建（amd64 + arm64）
-docker buildx build --platform linux/amd64,linux/arm64 -t rustbox:latest .
-
-# 也可直接通过 Makefile 快捷执行：
-make docker-build
-make docker-run
-make docker-build-init
-make docker-run-init
-```
-
-### 使用 Docker Compose
-
-已提供 [compose.yaml](compose.yaml)（包含 `rustbox`、`rustbox-init` 与 `minimal` profile 下的 `rustbox-minimal` 三个服务）：
-
-```bash
-# 构建镜像
-docker compose build
-
-# 启动交互式 BusyBox 风格 Shell
-docker compose run --rm rustbox
-
-# 以 rustbox-init 作为真实 PID 1 启动容器（挂载 examples/inittab.docker 到 /etc/inittab）
-docker compose up rustbox-init
-# 修改 examples/inittab.docker 后发送 SIGHUP 测试热重载：
-docker compose kill -s HUP rustbox-init
-
-# 构建并运行裁剪版（init + brush）
-docker compose --profile minimal run --rm rustbox-minimal
-
-# Makefile 快捷方式：
-make compose-build
-make compose-shell
-make compose-init
-make compose-down
 ```
