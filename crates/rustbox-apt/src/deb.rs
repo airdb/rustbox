@@ -254,6 +254,7 @@ fn is_protected_rustbox_path(rel: &str) -> bool {
             | "usr/bin/apt"
             | "usr/bin/apt-get"
             | "usr/bin/dpkg"
+            | "usr/bin/dpkg-maintscript-helper"
             | "usr/bin/update-alternatives"
     )
 }

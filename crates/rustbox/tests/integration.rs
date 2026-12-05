@@ -61,7 +61,14 @@ fn list_and_version_include_all_subsystems() {
     assert!(names.contains(&"apt"));
     assert!(names.contains(&"apt-get"));
     assert!(names.contains(&"dpkg"));
+    assert!(names.contains(&"dpkg-maintscript-helper"));
     assert!(names.contains(&"update-alternatives"));
+
+    // Native text utilities
+    assert!(names.contains(&"grep"));
+    assert!(names.contains(&"egrep"));
+    assert!(names.contains(&"fgrep"));
+    assert!(names.contains(&"sed"));
 
     let full = Command::new(rustbox_bin())
         .arg("--list-full")
@@ -72,8 +79,11 @@ fn list_and_version_include_all_subsystems() {
     assert!(full_list.lines().any(|l| l == "sbin/init"));
     assert!(full_list.lines().any(|l| l == "bin/sh"));
     assert!(full_list.lines().any(|l| l == "bin/ls"));
+    assert!(full_list.lines().any(|l| l == "bin/grep"));
+    assert!(full_list.lines().any(|l| l == "bin/sed"));
     assert!(full_list.lines().any(|l| l == "usr/bin/apt"));
     assert!(full_list.lines().any(|l| l == "usr/bin/dpkg"));
+    assert!(full_list.lines().any(|l| l == "usr/bin/dpkg-maintscript-helper"));
     assert!(full_list.lines().any(|l| l == "usr/bin/update-alternatives"));
     assert!(full_list.lines().any(|l| l == "linuxrc"));
 }
@@ -128,8 +138,11 @@ fn brush_shell_executes_bundled_rustbox_applets_without_path() {
     let sample = tmp.join("data.txt");
     fs::write(&sample, "c\na\nb\n").unwrap();
 
-    // Even with an empty PATH, brush's bundled shims resolve `sort` and `tr` inside rustbox!
-    let script = format!("sort '{}' | tr a-z A-Z", sample.display());
+    // Even with an empty PATH, brush's bundled shims resolve `sort`, `tr`, `grep`, and `sed` inside rustbox!
+    let script = format!(
+        "sort '{}' | tr a-z A-Z | grep -v '^B$' | sed 's/^/line:/'",
+        sample.display()
+    );
     let out = Command::new(rustbox_bin())
         .args(["sh", "-c", &script])
         .env("PATH", "")
@@ -140,7 +153,7 @@ fn brush_shell_executes_bundled_rustbox_applets_without_path() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "A\nB\nC\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "line:A\nline:C\n");
 
     // Also test symlinked `sh` invocation directly via argv[0]
     let sh_link = tmp.join("sh");
