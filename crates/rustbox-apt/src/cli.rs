@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::config::AptConfig;
 use crate::db::DpkgDb;
 use crate::deb;
-use crate::deb822::{compare_versions, satisfies_constraint};
+use crate::deb822::compare_versions;
 use crate::repo::{self, format_size};
 use crate::resolver;
 use crate::sources::is_local_deb_arg;
@@ -107,6 +107,10 @@ pub fn run_apt(args: Vec<OsString>, prog: &str) -> i32 {
         "update" => cmd_update(&config, include_contents),
         "bootstrap" => cmd_bootstrap(&config, bootstrap_opts),
         "install" => cmd_install(&config, rest),
+        "reinstall" => {
+            config.reinstall = true;
+            cmd_install(&config, rest)
+        }
         "remove" | "purge" => cmd_remove(&config, rest),
         "search" => cmd_search(&config, rest, search_mode),
         "show" => cmd_show(&config, rest),
@@ -155,6 +159,7 @@ pub fn run_dpkg(args: Vec<OsString>) -> i32 {
             "--print-architecture" => action = Some("arch"),
             "--compare-versions" => action = Some("compare"),
             "--no-scripts" => config.no_scripts = true,
+            "-v" | "--verbose" => config.verbose = true,
             "--root" => {
                 let Some(val) = iter.next() else {
                     eprintln!("dpkg: option '--root' requires a directory");
@@ -188,29 +193,39 @@ pub fn run_dpkg(args: Vec<OsString>) -> i32 {
                 eprintln!("dpkg: --compare-versions requires <ver1> <op> <ver2>");
                 return 2;
             }
-            let op = match operands[1].as_str() {
-                "lt" | "<<" => "<<",
-                "le" | "<=" => "<=",
-                "eq" | "=" => "=",
-                "ne" => {
-                    return if satisfies_constraint(&operands[0], "=", &operands[2]) {
-                        1
+            let (v1, raw_op, v2) = (operands[0].as_str(), operands[1].as_str(), operands[2].as_str());
+            let empty_is_later = matches!(raw_op, "lt-nl" | "le-nl" | "ge-nl" | "gt-nl");
+            let ord = match (v1.is_empty(), v2.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => {
+                    if empty_is_later {
+                        std::cmp::Ordering::Greater
                     } else {
-                        0
-                    };
+                        std::cmp::Ordering::Less
+                    }
                 }
-                "ge" | ">=" => ">=",
-                "gt" | ">>" => ">>",
+                (false, true) => {
+                    if empty_is_later {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Greater
+                    }
+                }
+                (false, false) => compare_versions(v1, v2),
+            };
+            let matched = match raw_op {
+                "lt" | "<<" | "<" | "lt-nl" => ord == std::cmp::Ordering::Less,
+                "le" | "<=" | "le-nl" => ord != std::cmp::Ordering::Greater,
+                "eq" | "=" | "==" => ord == std::cmp::Ordering::Equal,
+                "ne" | "!=" => ord != std::cmp::Ordering::Equal,
+                "ge" | ">=" | "ge-nl" => ord != std::cmp::Ordering::Less,
+                "gt" | ">>" | ">" | "gt-nl" => ord == std::cmp::Ordering::Greater,
                 other => {
                     eprintln!("dpkg: unknown relation '{other}'");
                     return 2;
                 }
             };
-            if satisfies_constraint(&operands[0], op, &operands[2]) {
-                0
-            } else {
-                1
-            }
+            if matched { 0 } else { 1 }
         }
         "install" => {
             if operands.is_empty() {
@@ -252,9 +267,12 @@ pub fn run_dpkg(args: Vec<OsString>) -> i32 {
                 }
             };
             let configure_all = operands.is_empty() || operands.iter().any(|a| a == "-a");
+            let mut had_error = false;
             if configure_all {
                 for pkg in db.all() {
-                    deb::configure_installed_package(&config, &pkg.name, &pkg.version);
+                    if !deb::configure_installed_package(&config, &pkg.name, &pkg.version) {
+                        had_error = true;
+                    }
                 }
             } else {
                 for name in &operands {
@@ -262,10 +280,12 @@ pub fn run_dpkg(args: Vec<OsString>) -> i32 {
                         eprintln!("dpkg: package '{name}' is not installed");
                         return 1;
                     };
-                    deb::configure_installed_package(&config, &pkg.name, &pkg.version);
+                    if !deb::configure_installed_package(&config, &pkg.name, &pkg.version) {
+                        had_error = true;
+                    }
                 }
             }
-            0
+            if had_error { 1 } else { 0 }
         }
         "remove" => match cmd_remove(&config, &operands) {
             Ok(()) => 0,
@@ -422,9 +442,10 @@ fn cmd_bootstrap(config: &AptConfig, opts: resolver::BootstrapOptions) -> io::Re
 
 fn cmd_install(config: &AptConfig, targets: &[String]) -> io::Result<()> {
     if targets.is_empty() {
+        let op = if config.reinstall { "reinstall" } else { "install" };
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "install requires at least one package name or .deb path",
+            format!("{op} requires at least one package name or .deb path"),
         ));
     }
 
@@ -477,15 +498,33 @@ fn cmd_install(config: &AptConfig, targets: &[String]) -> io::Result<()> {
 
         if !plan.to_install.is_empty() {
             let total_bytes: u64 = plan.to_install.iter().map(|p| p.size).sum();
-            println!(
-                "The following NEW packages will be installed ({}):",
-                plan.to_install.len()
-            );
-            print!(" ");
-            for pkg in &plan.to_install {
-                print!(" {}", pkg.package);
+            let new_pkgs: Vec<&str> = plan
+                .to_install
+                .iter()
+                .filter(|p| !db.is_installed(&p.package))
+                .map(|p| p.package.as_str())
+                .collect();
+            let reinstall_pkgs: Vec<&str> = plan
+                .to_install
+                .iter()
+                .filter(|p| db.is_installed(&p.package))
+                .map(|p| p.package.as_str())
+                .collect();
+
+            if !new_pkgs.is_empty() {
+                println!(
+                    "The following NEW packages will be installed ({}):",
+                    new_pkgs.len()
+                );
+                println!("  {}", new_pkgs.join(" "));
             }
-            println!();
+            if !reinstall_pkgs.is_empty() {
+                println!(
+                    "The following packages will be REINSTALLED ({}):",
+                    reinstall_pkgs.len()
+                );
+                println!("  {}", reinstall_pkgs.join(" "));
+            }
             println!("Need to get {} of archives.", format_size(total_bytes));
 
             if !config.assume_yes && !confirm_prompt("Do you want to continue? [Y/n] ")? {
@@ -898,6 +937,7 @@ fn print_apt_usage(prog: &str) {
          \x20 update [--contents] Download package lists (and optionally Contents-* file index)\n\
          \x20 bootstrap [PROFILE] Install preset Debian packages (--min|--basic|--network|--full)\n\
          \x20 install PKG|.deb    Resolve dependencies, download, and install packages\n\
+         \x20 reinstall PKG...    Re-download and reinstall already installed packages\n\
          \x20 remove PKG...       Remove installed packages and their tracked files\n\
          \x20 search [MODE] QUERY Search packages, or binaries (--bin) / files (--file)\n\
          \x20 show PKG            Display package metadata\n\
@@ -948,6 +988,7 @@ fn print_dpkg_usage() {
          Options:\n\
          \x20 --root=DIR                  Target root filesystem directory (default: /)\n\
          \x20 --no-scripts                Skip postinst hooks and ldconfig\n\
+         \x20 -v, --verbose               Trace maintainer scripts with sh -x and DEBCONF_DEBUG\n\
          \x20 -h, --help                  Show this help message"
     );
 }

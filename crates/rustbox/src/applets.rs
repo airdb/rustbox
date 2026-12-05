@@ -12,6 +12,7 @@ pub enum AppletCategory {
     Shell,
     Init,
     Apt,
+    Text,
 }
 
 /// Standard BusyBox / FHS installation directory for `--list-full` and `--install`.
@@ -130,6 +131,12 @@ pub fn all_applets() -> Vec<Applet> {
             category: AppletCategory::Init,
             kind: AppletKind::Direct(rustbox_init::reboot_main),
         });
+        applets.push(Applet {
+            name: "systemctl",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Init,
+            kind: AppletKind::Direct(rustbox_init::systemctl_main),
+        });
     }
 
     #[cfg(feature = "apt")]
@@ -147,16 +154,86 @@ pub fn all_applets() -> Vec<Applet> {
             kind: AppletKind::Direct(rustbox_apt::apt_get_main),
         });
         applets.push(Applet {
+            name: "deb-systemd-helper",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::deb_systemd_helper_main),
+        });
+        applets.push(Applet {
+            name: "deb-systemd-invoke",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::deb_systemd_invoke_main),
+        });
+        applets.push(Applet {
             name: "dpkg",
             install_dir: InstallDir::UsrBin,
             category: AppletCategory::Apt,
             kind: AppletKind::Direct(rustbox_apt::dpkg_main),
         });
         applets.push(Applet {
+            name: "dpkg-maintscript-helper",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::dpkg_maintscript_helper_main),
+        });
+        applets.push(Applet {
+            name: "dpkg-realpath",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::dpkg_realpath_main),
+        });
+        applets.push(Applet {
+            name: "dpkg-statoverride",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::dpkg_statoverride_main),
+        });
+        applets.push(Applet {
+            name: "invoke-rc.d",
+            install_dir: InstallDir::UsrSbin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::invoke_rc_d_main),
+        });
+        applets.push(Applet {
             name: "update-alternatives",
             install_dir: InstallDir::UsrBin,
             category: AppletCategory::Apt,
             kind: AppletKind::Direct(rustbox_apt::update_alternatives_main),
+        });
+        applets.push(Applet {
+            name: "update-rc.d",
+            install_dir: InstallDir::UsrSbin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::update_rc_d_main),
+        });
+    }
+
+    #[cfg(feature = "text")]
+    {
+        applets.push(Applet {
+            name: "egrep",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Text,
+            kind: AppletKind::Direct(crate::grep::egrep_main),
+        });
+        applets.push(Applet {
+            name: "fgrep",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Text,
+            kind: AppletKind::Direct(crate::grep::fgrep_main),
+        });
+        applets.push(Applet {
+            name: "grep",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Text,
+            kind: AppletKind::Direct(crate::grep::grep_main),
+        });
+        applets.push(Applet {
+            name: "sed",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Text,
+            kind: AppletKind::Direct(crate::sed::sed_main),
         });
     }
 
