@@ -511,3 +511,75 @@ fn apt_reinstall_subcommand_unpacks_cached_deb_over_existing_package() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn streaming_target_index_loads_only_transitive_closure() {
+    let tmp = unique_temp_dir("streaming-index");
+    let root = tmp.join("rootfs");
+    let lists_dir = root.join("var/lib/apt/lists");
+    fs::create_dir_all(&lists_dir).unwrap();
+
+    // Generate a Packages list with `procps -> libproc2-0 -> libc6` plus 500 unrelated packages.
+    let mut packages_txt = String::from(
+        "# X-RustBox-Base-URI: http://deb.debian.org/debian\n\
+         Package: procps\n\
+         Version: 2:4.0.2-3\n\
+         Architecture: arm64\n\
+         Depends: libc6 (>= 2.34), libproc2-0 (>= 2:4.0.2)\n\
+         Filename: pool/main/p/procps/procps.deb\n\
+         Size: 100\n\
+         Description: /proc file system utilities\n\
+         \n\
+         Package: libproc2-0\n\
+         Version: 2:4.0.2-3\n\
+         Architecture: arm64\n\
+         Depends: libc6 (>= 2.34)\n\
+         Filename: pool/main/p/procps/libproc2-0.deb\n\
+         Size: 100\n\
+         \n\
+         Package: libc6\n\
+         Version: 2.36-9\n\
+         Architecture: arm64\n\
+         Filename: pool/main/g/glibc/libc6.deb\n\
+         Size: 100\n\n",
+    );
+    for i in 0..500 {
+        packages_txt.push_str(&format!(
+            "Package: unrelated-{i}\n\
+             Version: 1.0-{i}\n\
+             Architecture: arm64\n\
+             Filename: pool/main/u/unrelated-{i}.deb\n\
+             Size: 100\n\
+             Description: Unrelated noise package {i}\n\n"
+        ));
+    }
+    fs::write(lists_dir.join("deb.debian.org_Packages"), packages_txt).unwrap();
+
+    let cfg = rustbox_apt::config::AptConfig {
+        root_dir: root.clone(),
+        arch: "arm64".to_string(),
+        ..Default::default()
+    };
+    let db = rustbox_apt::db::DpkgDb::default();
+    let slim = rustbox_apt::repo::load_index_for_targets(
+        &cfg,
+        &["procps".to_string()],
+        &db,
+        false,
+    )
+    .unwrap();
+
+    // Only the 3 packages in the transitive closure should be loaded into memory!
+    assert_eq!(slim.packages.len(), 3);
+    assert!(slim.get("procps").is_some());
+    assert!(slim.get("libproc2-0").is_some());
+    assert!(slim.get("libc6").is_some());
+    assert!(slim.get("unrelated-0").is_none());
+
+    let plan = rustbox_apt::resolver::resolve_packages(&["procps".to_string()], &slim, &db, false)
+        .unwrap();
+    let ordered: Vec<&str> = plan.to_install.iter().map(|p| p.package.as_str()).collect();
+    assert_eq!(ordered, vec!["libc6", "libproc2-0", "procps"]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs as unix_fs;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -848,7 +848,18 @@ fn run_oneshot_command(cmd_str: &str, unit: &ServiceUnit, main_pid: Option<i32>)
     if let Some(pid) = main_pid {
         cmd.env("MAINPID", pid.to_string());
     }
-    cmd.status().is_ok_and(|s| s.success())
+    match cmd.status() {
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            if s.signal() == Some(9) || s.code() == Some(137) {
+                eprintln!(
+                    "systemctl: command killed by SIGKILL (likely Out of Memory / OOM): {cmd_str}"
+                );
+            }
+            false
+        }
+        Err(_) => false,
+    }
 }
 
 fn build_shell_command(cmd_str: &str, unit: &ServiceUnit) -> Command {

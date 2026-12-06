@@ -1,6 +1,6 @@
 # /etc/profile — RustBox system-wide login & interactive shell setup
 
-export PATH="/sbin:/usr/sbin:/bin:/usr/bin"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PAGER="${PAGER:-more}"
 
 # Interactive shell prompt, /etc/motd banner, and auto-install on command not found.
@@ -12,12 +12,34 @@ case "$-" in
             cat /etc/motd
         fi
 
-        # When an interactive command fails with exit code 127 (command not found),
-        # check if it exists in APT repositories and prompt to install its package.
+        _rustbox_report_oom() {
+            _label=$1
+            _oom_kills=""
+            if [ -r /sys/fs/cgroup/memory.events ]; then
+                while read -r _k _v; do
+                    if [ "$_k" = "oom_kill" ] && [ "${_v:-0}" -gt 0 ] 2>/dev/null; then
+                        _oom_kills="$_v"
+                        break
+                    fi
+                done < /sys/fs/cgroup/memory.events
+            fi
+            if [ -n "$_oom_kills" ]; then
+                echo "E: '$_label' was killed by the OOM Killer (SIGKILL / exit 137; cgroup oom_kill=$_oom_kills). Increase container memory limit." >&2
+            else
+                echo "E: '$_label' was killed by SIGKILL (exit 137) — likely Out of Memory (OOM). Check container memory limit." >&2
+            fi
+        }
+
+        # When an interactive command fails with exit code 137 (SIGKILL/OOM) or 127 (command not found),
+        # report OOM explicitly or check APT repositories to offer installing the missing package.
         # RUSTBOX_AUTO_INSTALL: prompt (default) | yes (no prompt) | 0 (disable)
         _rustbox_cnf_hook() {
             _rc=$1
             _cmdline=$2
+            if [ "$_rc" -eq 137 ]; then
+                _rustbox_report_oom "$_cmdline"
+                return 137
+            fi
             [ "$_rc" -eq 127 ] || return "$_rc"
             [ "${RUSTBOX_AUTO_INSTALL:-prompt}" = "0" ] && return 127
             [ -n "${_RUSTBOX_CNF_ACTIVE:-}" ] && return 127
@@ -39,6 +61,9 @@ case "$-" in
             fi
             _cnf_rc=$?
             unset _RUSTBOX_CNF_ACTIVE
+            if [ "$_cnf_rc" -eq 137 ]; then
+                _rustbox_report_oom "apt command-not-found $_bin"
+            fi
             return "$_cnf_rc"
         }
         trap '_rustbox_cnf_hook $? "$BASH_COMMAND"' ERR

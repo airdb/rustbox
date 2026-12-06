@@ -143,7 +143,7 @@ impl BootstrapOptions {
 
 /// Packages excluded from `apt bootstrap --full` so Debian packages do not clobber
 /// RustBox's own coreutils, shell, init, or pure-Rust apt/dpkg stack.
-const BOOTSTRAP_EXCLUDED_PACKAGES: &[&str] = &[
+pub(crate) const BOOTSTRAP_EXCLUDED_PACKAGES: &[&str] = &[
     "apt",
     "bash",
     "coreutils",
@@ -372,7 +372,6 @@ fn alt_matches_version(alt: &DepAlternative, candidate_ver: &str, is_exact_name:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deb822::Stanza;
 
     fn fake_pkg(name: &str, ver: &str, deps: &str) -> PackageEntry {
         PackageEntry {
@@ -389,7 +388,6 @@ mod tests {
             section: "misc".to_string(),
             description: String::new(),
             base_uri: "http://example.invalid".to_string(),
-            raw: Stanza::default(),
         }
     }
 
