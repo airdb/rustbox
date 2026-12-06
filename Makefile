@@ -207,7 +207,7 @@ docker-build: ## Build FROM scratch Docker image (IMAGE_NAME:IMAGE_TAG, respects
 		--build-arg "FEATURES=$(FEATURES)" \
 		--build-arg "NO_DEFAULT_FEATURES=$(NO_DEFAULT_FEATURES)" \
 		--build-arg "RUSTBOX_GIT_SHA=$$(git rev-parse --short HEAD 2>/dev/null || true)" \
-		-t "$(IMAGE_NAME):$(IMAGE_TAG)" .
+		-t airdb/"$(IMAGE_NAME):$(IMAGE_TAG)" .
 
 docker-build-init: ## Build FROM scratch Docker image with /sbin/init as PID 1 ENTRYPOINT
 	@$(MAKE) docker-build DOCKER_TARGET=init IMAGE_TAG=init

@@ -79,6 +79,10 @@ fn main() {
             print_usage(&applets, &invoked_name);
             process::exit(0);
         }
+        "-v" => {
+            print_short_version();
+            process::exit(0);
+        }
         "-V" | "--version" => {
             print_version(&applets);
             process::exit(0);
@@ -150,6 +154,18 @@ fn extract_invoked_name(argv0: &OsString) -> String {
     }
 }
 
+fn format_build_meta() -> String {
+    if GIT_SHA == "unknown" {
+        format!("built {BUILD_TIME}, {BUILD_TARGET}")
+    } else {
+        format!("{GIT_SHA}, built {BUILD_TIME}, {BUILD_TARGET}")
+    }
+}
+
+fn print_short_version() {
+    println!("RustBox v{VERSION} ({})", format_build_meta());
+}
+
 fn print_version(applets: &[Applet]) {
     let parts: &[&str] = &[
         #[cfg(any(
@@ -166,14 +182,9 @@ fn print_version(applets: &[Applet]) {
         "rustbox-apt",
     ];
 
-    let build_meta = if GIT_SHA == "unknown" {
-        format!("built {BUILD_TIME}, {BUILD_TARGET}")
-    } else {
-        format!("{GIT_SHA}, built {BUILD_TIME}, {BUILD_TARGET}")
-    };
-
     println!(
-        "RustBox v{VERSION} ({build_meta}; {}, {} applets)",
+        "RustBox v{VERSION} ({}; {}, {} applets)",
+        format_build_meta(),
         parts.join(" + "),
         applets.len()
     );

@@ -95,6 +95,25 @@ fn list_and_version_include_all_subsystems() {
     assert!(full_list.lines().any(|l| l == "usr/bin/update-alternatives"));
     assert!(full_list.lines().any(|l| l == "linuxrc"));
 
+    let short_ver = Command::new(rustbox_bin())
+        .arg("-v")
+        .output()
+        .expect("run rustbox -v");
+    assert!(short_ver.status.success());
+    let short_ver_str = String::from_utf8_lossy(&short_ver.stdout);
+    assert!(
+        short_ver_str.starts_with("RustBox v"),
+        "unexpected -v output: {short_ver_str}"
+    );
+    assert!(
+        short_ver_str.contains("built ") && short_ver_str.contains(" UTC"),
+        "-v should include UTC build timestamp: {short_ver_str}"
+    );
+    assert!(
+        !short_ver_str.contains("applets"),
+        "-v should stay concise without subsystem/applet list: {short_ver_str}"
+    );
+
     let ver = Command::new(rustbox_bin())
         .arg("--version")
         .output()

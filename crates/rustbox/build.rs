@@ -27,11 +27,22 @@ fn main() {
         .or_else(detect_git_sha)
         .unwrap_or_else(|| "unknown".to_string());
 
-    let target = std::env::var("TARGET").unwrap_or_else(|_| "unknown".to_string());
+    let target = format_target();
 
     println!("cargo:rustc-env=RUSTBOX_BUILD_TIME={build_time}");
     println!("cargo:rustc-env=RUSTBOX_GIT_SHA={git_sha}");
     println!("cargo:rustc-env=RUSTBOX_TARGET={target}");
+}
+
+fn format_target() -> String {
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    match (os.is_empty(), arch.is_empty(), env.is_empty()) {
+        (false, false, false) => format!("{os}-{arch}-{env}"),
+        (false, false, true) => format!("{os}-{arch}"),
+        _ => std::env::var("TARGET").unwrap_or_else(|_| "unknown".to_string()),
+    }
 }
 
 fn detect_git_sha() -> Option<String> {

@@ -11,7 +11,7 @@ case "$-" in
             export RUSTBOX_MOTD_SHOWN=1
             cat /etc/motd
             echo ""
-            rustbox --version 2>/dev/null || true
+            rustbox -v 2>/dev/null || true
         fi
 
         _rustbox_report_oom() {
@@ -69,5 +69,103 @@ case "$-" in
             return "$_cnf_rc"
         }
         trap '_rustbox_cnf_hook $? "$BASH_COMMAND"' ERR
+
+        # Programmable Tab completions for shell builtins and RustBox / APT / systemd tools.
+        if command -v complete >/dev/null 2>&1 && command -v mapfile >/dev/null 2>&1; then
+            complete -b builtin help enable
+            complete -c command which type
+            complete -v export unset readonly
+
+            _rustbox_set_compreply() {
+                local _out=""
+                _out="$(compgen "$@" 2>/dev/null)" || true
+                if [ -n "$_out" ]; then
+                    mapfile -t COMPREPLY <<EOF
+$_out
+EOF
+                else
+                    unset COMPREPLY
+                fi
+            }
+
+            _rustbox_installed_pkgs() {
+                [ -r /var/lib/dpkg/status ] || return 0
+                local _pkg="" _line=""
+                while IFS= read -r _line; do
+                    case "$_line" in
+                        "Package: "*) _pkg="${_line#Package: }" ;;
+                        "Status: "*" installed") [ -n "$_pkg" ] && printf '%s\n' "$_pkg" ;;
+                        "") _pkg="" ;;
+                    esac
+                done < /var/lib/dpkg/status
+            }
+
+            _rustbox_complete_apt() {
+                local _cur="$2" _prev="$3" _sub=""
+                if [ "${COMP_CWORD:-1}" -eq 1 ]; then
+                    _rustbox_set_compreply -W "update upgrade full-upgrade dist-upgrade install reinstall remove purge autoremove list search show info outdated clean bootstrap" -- "$_cur"
+                    return 0
+                fi
+                set -- ${COMP_LINE:-}
+                _sub="${2:-$_prev}"
+                case "$_sub" in
+                    list)
+                        if [ "${_cur#-}" != "$_cur" ]; then
+                            _rustbox_set_compreply -W "--installed --all --repo" -- "$_cur"
+                        else
+                            _rustbox_set_compreply -W "$(_rustbox_installed_pkgs)" -- "$_cur"
+                        fi
+                        ;;
+                    search)
+                        if [ "${_cur#-}" != "$_cur" ]; then
+                            _rustbox_set_compreply -W "--bin --file" -- "$_cur"
+                        fi
+                        ;;
+                    remove|purge|reinstall|show|info)
+                        _rustbox_set_compreply -W "$(_rustbox_installed_pkgs)" -- "$_cur"
+                        ;;
+                esac
+            }
+            complete -F _rustbox_complete_apt apt apt-get
+
+            _rustbox_complete_systemctl() {
+                local _cur="$2" _units="" _f=""
+                if [ "${COMP_CWORD:-1}" -eq 1 ]; then
+                    _rustbox_set_compreply -W "start stop restart reload status is-active is-enabled enable disable list-units list-unit-files daemon-reload" -- "$_cur"
+                    return 0
+                fi
+                for _f in /etc/systemd/system/*.service /lib/systemd/system/*.service /usr/lib/systemd/system/*.service; do
+                    [ -e "$_f" ] || continue
+                    _units="$_units ${_f##*/}"
+                done
+                _rustbox_set_compreply -W "$_units" -- "$_cur"
+            }
+            complete -F _rustbox_complete_systemctl systemctl
+
+            _rustbox_complete_dpkg() {
+                local _cur="$2" _prev="$3"
+                if [ "${COMP_CWORD:-1}" -eq 1 ]; then
+                    _rustbox_set_compreply -W "-i --install -r --remove -P --purge -l --list -L --listfiles -s --status -S --search --configure --compare-versions -v" -- "$_cur"
+                    return 0
+                fi
+                case "$_prev" in
+                    -i|--install)
+                        _rustbox_set_compreply -f -- "$_cur"
+                        ;;
+                    -r|--remove|-P|--purge|-L|--listfiles|-s|--status)
+                        _rustbox_set_compreply -W "$(_rustbox_installed_pkgs)" -- "$_cur"
+                        ;;
+                esac
+            }
+            complete -F _rustbox_complete_dpkg dpkg
+
+            _rustbox_complete_rustbox() {
+                local _cur="$2"
+                if [ "${COMP_CWORD:-1}" -eq 1 ]; then
+                    _rustbox_set_compreply -W "-v -V --version -h --help --list --list-full --install $(rustbox --list 2>/dev/null)" -- "$_cur"
+                fi
+            }
+            complete -F _rustbox_complete_rustbox rustbox
+        fi
         ;;
 esac
