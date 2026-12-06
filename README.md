@@ -95,6 +95,13 @@ rustbox/
 
 ```bash
 docker run --rm -it airdb/rustbox
+
+# 指定 arm 架构
+DOCKER_DEFAULT_PLATFORM=linux/arm64 docker run --rm -it airdb/rustbox
+
+# 指定 X86_64 架构
+DOCKER_DEFAULT_PLATFORM=linux/amd64 docker run --rm -it airdb/rustbox
+
 ```
 
 进入容器后的典型体验：
@@ -128,6 +135,10 @@ systemctl list-units
 # 本地单架构快速构建与运行（Docker Compose）
 docker compose build rustbox
 docker compose run --rm rustbox
+
+# 按指定架构通过 Make + Docker Compose 启动交互式 Shell
+DOCKER_DEFAULT_PLATFORM=linux/arm64 make compose-shell
+DOCKER_DEFAULT_PLATFORM=linux/amd64 make compose-shell
 
 # 以 rustbox-init 作为真实 PID 1 启动容器
 docker compose up rustbox-init
