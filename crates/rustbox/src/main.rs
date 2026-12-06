@@ -148,19 +148,20 @@ fn extract_invoked_name(argv0: &OsString) -> String {
 }
 
 fn print_version(applets: &[Applet]) {
-    let mut parts = Vec::new();
-    #[cfg(any(
-        feature = "coreutils-common",
-        feature = "coreutils-tier1",
-        feature = "coreutils-unix"
-    ))]
-    parts.push("uutils/coreutils");
-    #[cfg(feature = "shell")]
-    parts.push("reubeno/brush");
-    #[cfg(feature = "init")]
-    parts.push("rustbox-init");
-    #[cfg(feature = "apt")]
-    parts.push("rustbox-apt");
+    let parts: &[&str] = &[
+        #[cfg(any(
+            feature = "coreutils-common",
+            feature = "coreutils-tier1",
+            feature = "coreutils-unix"
+        ))]
+        "uutils/coreutils",
+        #[cfg(feature = "shell")]
+        "reubeno/brush",
+        #[cfg(feature = "init")]
+        "rustbox-init",
+        #[cfg(feature = "apt")]
+        "rustbox-apt",
+    ];
 
     println!(
         "RustBox v{VERSION} (multi-call binary: {}, {} applets)",
@@ -190,7 +191,7 @@ fn print_usage(applets: &[Applet], binary_name: &str) {
     for (i, applet) in applets.iter().enumerate() {
         let sep = if i + 1 < applets.len() { ", " } else { "" };
         let token = format!("{}{sep}", applet.name);
-        if line.len() + token.len() > 78 && line.trim().len() > 0 {
+        if line.len() + token.len() > 78 && !line.trim().is_empty() {
             println!("{line}");
             line.clear();
             line.push_str("        ");

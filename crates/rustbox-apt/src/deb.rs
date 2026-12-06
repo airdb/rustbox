@@ -6,10 +6,10 @@
 //! 3. `data.tar.{gz,xz,zst,}` (payload files extracted into `config.root_dir`)
 
 use std::fs::{self, File};
-use std::io::{self, BufReader, Cursor, Read};
+use std::io::{self, BufReader, BufWriter, Cursor, Read, Write};
 use std::os::unix::fs::{self as unix_fs, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use flate2::read::GzDecoder;
@@ -43,16 +43,21 @@ pub fn install_deb(
 
 /// Unpack a `.deb` archive into `config.root_dir` and update `db` without running
 /// `postinst` hooks yet. Call [`configure_packages`] once all `.deb`s in a batch are unpacked.
+///
+/// Streams `data.tar.*` directly from disk/decompressor into the filesystem in O(1) RAM so
+/// large Debian packages (`git`, `python3`, `nodejs`, etc.) unpack safely inside small-memory
+/// containers and MicroVMs without triggering OOM.
 pub fn unpack_deb(
     config: &AptConfig,
     db: &mut DpkgDb,
     deb_path: &Path,
 ) -> io::Result<InstallReport> {
     let file = File::open(deb_path)?;
-    let mut archive = ar::Archive::new(BufReader::new(file));
+    let mut archive = ar::Archive::new(BufReader::with_capacity(64 * 1024, file));
 
     let mut control_bytes: Option<(String, Vec<u8>)> = None;
-    let mut data_bytes: Option<(String, Vec<u8>)> = None;
+    let mut installed_files: Option<Vec<String>> = None;
+    let mut deferred_data: Option<(String, PathBuf)> = None;
 
     while let Some(entry_res) = archive.next_entry() {
         let mut entry = entry_res?;
@@ -65,22 +70,31 @@ pub fn unpack_deb(
             entry.read_to_end(&mut buf)?;
             control_bytes = Some((name, buf));
         } else if name.starts_with("data.tar") {
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            data_bytes = Some((name, buf));
+            if control_bytes.is_some() {
+                // Standard `.deb` order (`control.tar.*` precedes `data.tar.*`):
+                // stream `data.tar.*` directly without buffering the archive in RAM.
+                installed_files = Some(extract_data_stream(config, &name, entry)?);
+            } else {
+                // Rare out-of-order `.deb`: spill `data.tar.*` to a temp file in O(1) RAM.
+                let tmp_path = unique_unpack_temp_path(config, &name);
+                if let Some(parent) = tmp_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut writer = BufWriter::with_capacity(64 * 1024, File::create(&tmp_path)?);
+                io::copy(&mut entry, &mut writer)?;
+                writer.flush()?;
+                deferred_data = Some((name, tmp_path));
+            }
         }
     }
 
     let (control_name, control_raw) = control_bytes.ok_or_else(|| {
+        if let Some((_, ref tmp)) = deferred_data {
+            let _ = fs::remove_file(tmp);
+        }
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("'{}' is missing control.tar.*", deb_path.display()),
-        )
-    })?;
-    let (data_name, data_raw) = data_bytes.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("'{}' is missing data.tar.*", deb_path.display()),
         )
     })?;
 
@@ -115,9 +129,22 @@ pub fn unpack_deb(
         }
     }
 
-    // 3. Extract data.tar.* into config.root_dir.
-    let data_tar = decompress_by_name(&data_name, &data_raw)?;
-    let installed_files = extract_data_tar(config, &data_tar)?;
+    // 3. Extract deferred data.tar.* if it appeared before control.tar.*.
+    let installed_files = match (installed_files, deferred_data) {
+        (Some(files), _) => files,
+        (None, Some((data_name, tmp_path))) => {
+            let res = File::open(&tmp_path)
+                .and_then(|f| extract_data_stream(config, &data_name, BufReader::with_capacity(64 * 1024, f)));
+            let _ = fs::remove_file(&tmp_path);
+            res?
+        }
+        (None, None) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("'{}' is missing data.tar.*", deb_path.display()),
+            ));
+        }
+    };
     let files_extracted = installed_files.len();
 
     // 4. Record in /var/lib/dpkg/status and /var/lib/dpkg/info/<pkg>.list.
@@ -222,7 +249,9 @@ pub fn decompress_by_name(name: &str, raw: &[u8]) -> io::Result<Vec<u8>> {
     }
 }
 
-fn read_control_tar(tar_bytes: &[u8]) -> io::Result<(Stanza, Vec<(String, Vec<u8>)>)> {
+type ControlFiles = Vec<(String, Vec<u8>)>;
+
+fn read_control_tar(tar_bytes: &[u8]) -> io::Result<(Stanza, ControlFiles)> {
     let mut tar = TarArchive::new(Cursor::new(tar_bytes));
     let mut control_stanza: Option<Stanza> = None;
     let mut scripts = Vec::new();
@@ -279,8 +308,61 @@ fn is_protected_rustbox_path(rel: &str) -> bool {
     )
 }
 
-fn extract_data_tar(config: &AptConfig, tar_bytes: &[u8]) -> io::Result<Vec<String>> {
-    let mut tar = TarArchive::new(Cursor::new(tar_bytes));
+fn unique_unpack_temp_path(config: &AptConfig, tag: &str) -> PathBuf {
+    let dir = config.archives_dir();
+    let safe_tag = tag.replace(['/', '\\'], "_");
+    dir.join(format!(".unpack-{}-{safe_tag}.tmp", std::process::id()))
+}
+
+fn extract_data_stream<R: Read>(
+    config: &AptConfig,
+    data_name: &str,
+    reader: R,
+) -> io::Result<Vec<String>> {
+    if data_name.ends_with(".gz") {
+        let decoder = GzDecoder::new(BufReader::with_capacity(64 * 1024, reader));
+        extract_data_tar_reader(config, decoder)
+    } else if data_name.ends_with(".zst") {
+        let decoder = StreamingDecoder::new(BufReader::with_capacity(64 * 1024, reader)).map_err(
+            |e| io::Error::new(io::ErrorKind::InvalidData, format!("zstd init error: {e}")),
+        )?;
+        extract_data_tar_reader(config, decoder)
+    } else if data_name.ends_with(".xz") || data_name.ends_with(".lzma") {
+        // `lzma_rs` pushes into a `Write`; stream-decompress to a temp tar file on disk so
+        // peak RAM stays tiny even for 100+ MB packages.
+        let tmp_tar = unique_unpack_temp_path(config, "data.tar");
+        if let Some(parent) = tmp_tar.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let decomp_res = (|| -> io::Result<()> {
+            let mut buf_reader = BufReader::with_capacity(64 * 1024, reader);
+            let mut writer = BufWriter::with_capacity(64 * 1024, File::create(&tmp_tar)?);
+            if data_name.ends_with(".xz") {
+                lzma_rs::xz_decompress(&mut buf_reader, &mut writer).map_err(|e| {
+                    io::Error::new(io::ErrorKind::InvalidData, format!("xz decode error: {e}"))
+                })?;
+            } else {
+                lzma_rs::lzma_decompress(&mut buf_reader, &mut writer).map_err(|e| {
+                    io::Error::new(io::ErrorKind::InvalidData, format!("lzma decode error: {e}"))
+                })?;
+            }
+            writer.flush()
+        })();
+        if let Err(err) = decomp_res {
+            let _ = fs::remove_file(&tmp_tar);
+            return Err(err);
+        }
+        let extract_res = File::open(&tmp_tar)
+            .and_then(|f| extract_data_tar_reader(config, BufReader::with_capacity(64 * 1024, f)));
+        let _ = fs::remove_file(&tmp_tar);
+        extract_res
+    } else {
+        extract_data_tar_reader(config, BufReader::with_capacity(64 * 1024, reader))
+    }
+}
+
+fn extract_data_tar_reader<R: Read>(config: &AptConfig, reader: R) -> io::Result<Vec<String>> {
+    let mut tar = TarArchive::new(reader);
     let mut installed_files = Vec::new();
 
     for entry_res in tar.entries()? {

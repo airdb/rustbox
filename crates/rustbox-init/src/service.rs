@@ -610,8 +610,8 @@ fn cmd_disable(cfg: &SvcConfig, name: &str) -> i32 {
 fn cmd_list_units(cfg: &SvcConfig) -> i32 {
     let units = discover_units(cfg);
     println!(
-        "{:<30} {:<8} {:<10} {:<10} {}",
-        "UNIT", "LOAD", "ACTIVE", "SUB", "DESCRIPTION"
+        "{:<30} {:<8} {:<10} {:<10} DESCRIPTION",
+        "UNIT", "LOAD", "ACTIVE", "SUB"
     );
     for (name, desc) in &units {
         let (active, sub) = if read_live_pid(cfg, name).is_some() {

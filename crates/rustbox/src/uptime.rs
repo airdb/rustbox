@@ -37,11 +37,12 @@ pub fn uptime_main(args: Vec<OsString>) -> i32 {
     let code = uu_uptime::uumain(args.into_iter());
     finalize_uutil();
 
-    if code == 0 && !show_help_or_version {
-        if let Some(info) = detect_container_uptime() {
-            print_container_uptime(info, pretty, since);
-            let _ = std::io::stdout().flush();
-        }
+    if code == 0
+        && !show_help_or_version
+        && let Some(info) = detect_container_uptime()
+    {
+        print_container_uptime(info, pretty, since);
+        let _ = std::io::stdout().flush();
     }
 
     code

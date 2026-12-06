@@ -206,6 +206,14 @@ fn apt_cached_index_search_show_and_list() {
         0
     );
     assert_eq!(
+        apt_main(os_args(&["apt", &root_arg, "--arch=amd64", "list", "--all"])),
+        0
+    );
+    assert_eq!(
+        apt_main(os_args(&["apt", &root_arg, "--arch=amd64", "list", "--repo"])),
+        0
+    );
+    assert_eq!(
         apt_main(os_args(&["apt", &root_arg, "--arch=amd64", "list", "--essential"])),
         0
     );
@@ -322,9 +330,11 @@ usr/lib/aarch64-linux-gnu/libssl.so.3                   libs/libssl3
         enc.finish().unwrap();
     }
 
-    let mut cfg = rustbox_apt::config::AptConfig::default();
-    cfg.root_dir = root.clone();
-    cfg.arch = "arm64".to_string();
+    let cfg = rustbox_apt::config::AptConfig {
+        root_dir: root.clone(),
+        arch: "arm64".to_string(),
+        ..Default::default()
+    };
 
     // `--bin vim` matches `/usr/bin/vim.basic`, `vim.gtk3`, `vim.tiny`, NOT `/usr/share/doc/vim/README.md`!
     let vim_hits = rustbox_apt::repo::search_contents(&cfg, "vim", true).unwrap();
@@ -580,6 +590,63 @@ fn streaming_target_index_loads_only_transitive_closure() {
         .unwrap();
     let ordered: Vec<&str> = plan.to_install.iter().map(|p| p.package.as_str()).collect();
     assert_eq!(ordered, vec!["libc6", "libproc2-0", "procps"]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn apt_upgrade_upgrades_outdated_packages_using_streaming_unpack() {
+    let tmp = unique_temp_dir("upgrade");
+    let root = tmp.join("rootfs");
+    let lists_dir = root.join("var/lib/apt/lists");
+    let archives_dir = root.join("var/cache/apt/archives");
+    let dpkg_dir = root.join("var/lib/dpkg");
+    fs::create_dir_all(&lists_dir).unwrap();
+    fs::create_dir_all(&archives_dir).unwrap();
+    fs::create_dir_all(&dpkg_dir).unwrap();
+
+    // Cached newer v2 .deb for `jq`.
+    let deb_v2 = archives_dir.join("jq_1.7-1_arm64.deb");
+    build_test_deb(
+        &deb_v2,
+        "Package: jq\nVersion: 1.7-1\nArchitecture: arm64\nDescription: jq v2\n",
+        &[("usr/bin/jq", b"#!/bin/sh\necho jq-1.7\n", 0o755)],
+    );
+
+    // Installed status has older v1.6.
+    fs::write(
+        dpkg_dir.join("status"),
+        "Package: jq\nStatus: install ok installed\nArchitecture: arm64\nVersion: 1.6-2\n\n",
+    )
+    .unwrap();
+    fs::write(
+        lists_dir.join("deb.debian.org_Packages"),
+        "# X-RustBox-Base-URI: http://deb.debian.org/debian\n\
+         Package: jq\n\
+         Version: 1.7-1\n\
+         Architecture: arm64\n\
+         Filename: pool/main/j/jq/jq_1.7-1_arm64.deb\n\
+         Size: 100\n\n",
+    )
+    .unwrap();
+
+    let root_arg = format!("--root={}", root.display());
+    assert_eq!(
+        apt_main(os_args(&[
+            "apt",
+            &root_arg,
+            "--arch=arm64",
+            "--no-scripts",
+            "-y",
+            "upgrade",
+        ])),
+        0
+    );
+
+    let bin_text = fs::read_to_string(root.join("usr/bin/jq")).unwrap();
+    assert!(bin_text.contains("jq-1.7"));
+    let status_text = fs::read_to_string(dpkg_dir.join("status")).unwrap();
+    assert!(status_text.contains("Version: 1.7-1"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

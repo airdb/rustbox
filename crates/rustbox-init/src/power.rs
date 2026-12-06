@@ -166,11 +166,29 @@ pub fn run_power_applet(action: PowerAction, args: Vec<OsString>) -> i32 {
         return 0;
     }
 
-    if let Err(err) = signal_init(action) {
-        eprintln!("{name}: failed to signal init: {err}");
-        return 1;
+    match signal_init(action) {
+        Ok(target_pid) => {
+            #[cfg(target_os = "linux")]
+            if target_pid == 1
+                && std::env::var_os("RUSTBOX_INIT_PID").is_none()
+                && let Ok(comm) = std::fs::read_to_string("/proc/1/comm")
+            {
+                let pid1 = comm.trim();
+                if !matches!(pid1, "init" | "rustbox" | "linuxrc" | "systemd") {
+                    eprintln!(
+                        "{name}: sent signal to PID 1 ({pid1}), which may ignore it in this container/MicroVM.\n\
+                         {name}: use '{name} -f' (or 'poweroff -f') to call kernel reboot(2) directly, or stop the main app process."
+                    );
+                }
+            }
+            let _ = target_pid;
+            0
+        }
+        Err(err) => {
+            eprintln!("{name}: failed to signal init: {err}");
+            1
+        }
     }
-    0
 }
 
 fn print_power_usage(name: &str) {

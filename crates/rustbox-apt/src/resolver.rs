@@ -320,10 +320,10 @@ fn is_group_satisfied(
         {
             return true;
         }
-        if let Some(inst) = db.find_provider(&alt.name) {
-            if alt_matches_version(alt, &inst.version, inst.name == alt.name) {
-                return true;
-            }
+        if let Some(inst) = db.find_provider(&alt.name)
+            && alt_matches_version(alt, &inst.version, inst.name == alt.name)
+        {
+            return true;
         }
         if (visited.contains(&alt.name) || in_progress.contains(&alt.name))
             && let Some(cand) = index.get(&alt.name)
@@ -340,10 +340,10 @@ fn lookup_package<'a>(
     alt: Option<&DepAlternative>,
     index: &'a PackageIndex,
 ) -> io::Result<&'a PackageEntry> {
-    if let Some(direct) = index.get(name) {
-        if alt.is_none_or(|a| alt_matches_version(a, &direct.version, true)) {
-            return Ok(direct);
-        }
+    if let Some(direct) = index.get(name)
+        && alt.is_none_or(|a| alt_matches_version(a, &direct.version, true))
+    {
+        return Ok(direct);
     }
     if let Some(providers) = index.providers.get(name) {
         for prov_name in providers {

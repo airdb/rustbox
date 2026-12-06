@@ -20,12 +20,18 @@ enum SearchMode {
     File,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListMode {
+    Installed,
+    Repo,
+    Essential,
+}
+
 /// Entry point for `apt` and `apt-get`.
 pub fn run_apt(args: Vec<OsString>, prog: &str) -> i32 {
     let mut config = AptConfig::default();
     let mut positional: Vec<String> = Vec::new();
-    let mut installed_only = false;
-    let mut essential_only = false;
+    let mut list_mode = ListMode::Installed;
     let mut files_only = false;
     let mut bootstrap_opts = resolver::BootstrapOptions::default();
     let mut include_contents = false;
@@ -51,8 +57,9 @@ pub fn run_apt(args: Vec<OsString>, prog: &str) -> i32 {
             "--contents" => include_contents = true,
             "--bin" => search_mode = SearchMode::Bin,
             "--file" => search_mode = SearchMode::File,
-            "--installed" => installed_only = true,
-            "--essential" => essential_only = true,
+            "--installed" => list_mode = ListMode::Installed,
+            "-a" | "--all" | "--repo" | "--all-versions" => list_mode = ListMode::Repo,
+            "--essential" => list_mode = ListMode::Essential,
             "-L" | "--files" => files_only = true,
             "-v" | "--verbose" => config.verbose = true,
             "-q" | "-qq" | "--no-install-recommends" => {
@@ -111,6 +118,7 @@ pub fn run_apt(args: Vec<OsString>, prog: &str) -> i32 {
             config.reinstall = true;
             cmd_install(&config, rest)
         }
+        "upgrade" | "full-upgrade" | "dist-upgrade" => cmd_upgrade(&config),
         "remove" | "purge" => cmd_remove(&config, rest),
         "search" => cmd_search(&config, rest, search_mode),
         "show" => cmd_show(&config, rest),
@@ -118,7 +126,7 @@ pub fn run_apt(args: Vec<OsString>, prog: &str) -> i32 {
         "files" => cmd_info(&config, rest, true),
         "outdated" => cmd_outdated(&config),
         "command-not-found" | "cnf" => return cmd_command_not_found(&config, rest),
-        "list" => cmd_list(&config, installed_only, essential_only),
+        "list" => cmd_list(&config, list_mode, rest),
         "clean" => cmd_clean(&config),
         other => {
             eprintln!("{prog}: invalid operation '{other}'");
@@ -503,10 +511,28 @@ fn cmd_install(config: &AptConfig, targets: &[String]) -> io::Result<()> {
                 .filter(|p| !db.is_installed(&p.package))
                 .map(|p| p.package.as_str())
                 .collect();
+            let upgraded_pkgs: Vec<&str> = plan
+                .to_install
+                .iter()
+                .filter(|p| {
+                    db.get(&p.package).is_some_and(|inst| {
+                        inst.is_installed()
+                            && compare_versions(&p.version, &inst.version)
+                                == std::cmp::Ordering::Greater
+                    })
+                })
+                .map(|p| p.package.as_str())
+                .collect();
             let reinstall_pkgs: Vec<&str> = plan
                 .to_install
                 .iter()
-                .filter(|p| db.is_installed(&p.package))
+                .filter(|p| {
+                    db.get(&p.package).is_some_and(|inst| {
+                        inst.is_installed()
+                            && compare_versions(&p.version, &inst.version)
+                                != std::cmp::Ordering::Greater
+                    })
+                })
                 .map(|p| p.package.as_str())
                 .collect();
 
@@ -516,6 +542,13 @@ fn cmd_install(config: &AptConfig, targets: &[String]) -> io::Result<()> {
                     new_pkgs.len()
                 );
                 println!("  {}", new_pkgs.join(" "));
+            }
+            if !upgraded_pkgs.is_empty() {
+                println!(
+                    "The following packages will be UPGRADED ({}):",
+                    upgraded_pkgs.len()
+                );
+                println!("  {}", upgraded_pkgs.join(" "));
             }
             if !reinstall_pkgs.is_empty() {
                 println!(
@@ -575,6 +608,26 @@ fn cmd_install(config: &AptConfig, targets: &[String]) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+fn cmd_upgrade(config: &AptConfig) -> io::Result<()> {
+    if !repo::has_cached_index(config) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "package index is empty; run 'apt update' first",
+        ));
+    }
+    let db = DpkgDb::load(config)?;
+    let outdated = repo::find_outdated_packages(config, &db)?;
+    if outdated.is_empty() {
+        println!("All installed packages are up to date.");
+        return Ok(());
+    }
+
+    let targets: Vec<String> = outdated.into_iter().map(|(name, _, _, _)| name).collect();
+    let mut upgrade_cfg = config.clone();
+    upgrade_cfg.reinstall = true;
+    cmd_install(&upgrade_cfg, &targets)
 }
 
 fn cmd_remove(config: &AptConfig, targets: &[String]) -> io::Result<()> {
@@ -850,11 +903,20 @@ fn cmd_command_not_found(config: &AptConfig, args: &[String]) -> i32 {
     }
 }
 
-fn cmd_list(config: &AptConfig, installed_only: bool, essential_only: bool) -> io::Result<()> {
+fn cmd_list(config: &AptConfig, mode: ListMode, filters: &[String]) -> io::Result<()> {
     let db = DpkgDb::load(config)?;
+    let matches_filter = |name: &str| {
+        filters.is_empty()
+            || filters
+                .iter()
+                .any(|f| name.to_ascii_lowercase().contains(&f.to_ascii_lowercase()))
+    };
 
-    if installed_only {
+    if mode == ListMode::Installed {
         for pkg in db.all() {
+            if !pkg.is_installed() || !matches_filter(&pkg.name) {
+                continue;
+            }
             println!(
                 "{} {} {} [installed]",
                 pkg.name, pkg.version, pkg.architecture
@@ -863,8 +925,12 @@ fn cmd_list(config: &AptConfig, installed_only: bool, essential_only: bool) -> i
         return Ok(());
     }
 
+    let essential_only = mode == ListMode::Essential;
     let available = repo::list_available_packages(config, essential_only)?;
     for (pkg, (ver, arch, essential)) in available {
+        if !matches_filter(&pkg) {
+            continue;
+        }
         let tag = if db.is_installed(&pkg) {
             " [installed]"
         } else {
@@ -914,6 +980,7 @@ fn print_apt_usage(prog: &str) {
          \x20 bootstrap [PROFILE] Install preset Debian packages (--min|--basic|--network|--full)\n\
          \x20 install PKG|.deb    Resolve dependencies, download, and install packages\n\
          \x20 reinstall PKG...    Re-download and reinstall already installed packages\n\
+         \x20 upgrade             Upgrade all outdated installed packages\n\
          \x20 remove PKG...       Remove installed packages and their tracked files\n\
          \x20 search [MODE] QUERY Search packages, or binaries (--bin) / files (--file)\n\
          \x20 show PKG            Display package metadata\n\
@@ -921,7 +988,7 @@ fn print_apt_usage(prog: &str) {
          \x20 files PKG...        List files installed by PKG (alias for info -L)\n\
          \x20 outdated            Show installed packages that have newer versions available\n\
          \x20 command-not-found B Find and install package providing binary B (exit 127 if absent)\n\
-         \x20 list [FLAGS]        List packages (--installed | --essential)\n\
+         \x20 list [FLAGS] [PAT]  List installed packages by default (--installed | --all/--repo | --essential)\n\
          \x20 clean               Remove cached .deb files from /var/cache/apt/archives\n\
          \n\
          Options:\n\

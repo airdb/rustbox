@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-check:
+    name: Test, Clippy & Feature Matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit & integration tests
+        run: cargo test --workspace
+
+      - name: Clippy (strict -D warnings)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p rustbox --no-default-features --features init -- -D warnings
+          cargo clippy -p rustbox --no-default-features --features init,shell -- -D warnings
+          cargo clippy -p rustbox --no-default-features --features init,apt -- -D warnings
+
+      - name: Validate examples/profile syntax via RustBox bash
+        run: cargo run --quiet -- bash -n examples/profile
+
+  docker-smoke:
+    name: Docker FROM scratch Smoke Test (64MB RAM)
+    needs: rust-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build runtime image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          load: true
+          tags: rustbox:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build init & minimal targets
+        run: |
+          docker build --target init -t rustbox:ci-init .
+          docker build --target runtime \
+            --build-arg NO_DEFAULT_FEATURES=1 \
+            --build-arg FEATURES=init,shell \
+            -t rustbox:ci-minimal .
+
+      - name: End-to-end low-memory (64MB) APT + systemctl + uptime smoke test
+        run: |
+          docker run --rm --memory=64m --memory-swap=64m rustbox:ci /bin/bash -euc '
+            rustbox --version
+            uptime | grep -q "container up"
+            apt update
+            apt install -y jq procps nginx
+            jq --version
+            ps aux | head -n 5
+            # Verify procps did not overwrite RustBox container-aware uptime
+            uptime | grep -q "container up"
+            systemctl start nginx
+            systemctl is-active nginx
+            systemctl status nginx
+            systemctl stop nginx
+          '
