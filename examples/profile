@@ -1,6 +1,7 @@
 # /etc/profile — RustBox system-wide login & interactive shell setup
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+[ -d /usr/local/go/bin ] && export PATH="/usr/local/go/bin:$PATH"
 export PAGER="${PAGER:-more}"
 
 # Interactive shell prompt, /etc/motd banner, and auto-install on command not found.
@@ -166,6 +167,12 @@ EOF
                 fi
             }
             complete -F _rustbox_complete_rustbox rustbox
+        fi
+
+        # On interactive login shells (/etc/profile), also source ~/.bashrc if present.
+        if shopt -q login_shell 2>/dev/null && [ -r "${HOME:-}/.bashrc" ] && [ -z "${_RUSTBOX_BASHRC_LOADED:-}" ]; then
+            _RUSTBOX_BASHRC_LOADED=1
+            . "${HOME}/.bashrc"
         fi
         ;;
 esac

@@ -10,7 +10,7 @@ ARG NO_DEFAULT_FEATURES="0"
 ARG RUSTBOX_GIT_SHA=""
 ARG RUSTBOX_BUILD_TIME=""
 
-RUN apk add --no-cache build-base
+RUN apk add --no-cache build-base ca-certificates
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -43,10 +43,12 @@ RUN set -eux; \
              /rootfs/usr/lib /rootfs/usr/lib64 \
              /rootfs/usr/local/bin /rootfs/usr/local/sbin /rootfs/usr/local/lib /rootfs/usr/local/share \
              /rootfs/etc/init.d /rootfs/etc/apt/sources.list.d /rootfs/etc/alternatives \
+             /rootfs/etc/ssl/certs \
              /rootfs/var/lib/apt/lists /rootfs/var/cache/apt/archives \
              /rootfs/var/lib/dpkg/info /rootfs/var/lib/dpkg/alternatives \
              /rootfs/var/log /rootfs/var/tmp /rootfs/var/www \
              /rootfs/run /rootfs/dev /rootfs/proc /rootfs/sys \
+             /rootfs/opt /rootfs/home /rootfs/mnt /rootfs/srv \
              /rootfs/tmp /rootfs/root; \
     chmod 1777 /rootfs/tmp /rootfs/var/tmp; \
     ln -sf usr/lib /rootfs/lib; \
@@ -74,6 +76,11 @@ RUN set -eux; \
     cp /src/examples/passwd /rootfs/etc/passwd; \
     cp /src/examples/group /rootfs/etc/group; \
     cp /src/examples/nsswitch.conf /rootfs/etc/nsswitch.conf; \
+    cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt; \
+    cp /src/examples/install-latest-go.sh /rootfs/usr/local/bin/install-latest-go.sh; \
+    chmod 0755 /rootfs/usr/local/bin/install-latest-go.sh; \
+    cp /src/examples/install-latest-mise.sh /rootfs/usr/local/bin/install-latest-mise.sh; \
+    chmod 0755 /rootfs/usr/local/bin/install-latest-mise.sh; \
     BUILD_ID="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
     RUSTBOX_VER="$(/rootfs/bin/rustbox --version)"; \
     printf 'NAME="RustBox OSFun/Linux"\nID=rustbox\nVERSION_ID="0.1"\nPRETTY_NAME="RustBox OSFun/Linux 0.1"\nBUILD_ID="%s"\nHOME_URL="https://github.com/airdb/rustbox"\nRUSTBOX_VERSION="%s"\n' \
@@ -111,4 +118,5 @@ ENTRYPOINT ["/sbin/init", "--verbose"]
 # ==============================================================================
 FROM base AS runtime
 
+WORKDIR /root
 CMD ["/bin/bash"]

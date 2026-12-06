@@ -140,11 +140,12 @@ rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative s
 	          "$(INSTALL_ROOT)/usr/local/bin" "$(INSTALL_ROOT)/usr/local/sbin" \
 	          "$(INSTALL_ROOT)/usr/local/lib" "$(INSTALL_ROOT)/usr/local/share" \
 	          "$(INSTALL_ROOT)/etc/init.d" "$(INSTALL_ROOT)/etc/apt/sources.list.d" \
-	          "$(INSTALL_ROOT)/etc/alternatives" \
+	          "$(INSTALL_ROOT)/etc/alternatives" "$(INSTALL_ROOT)/etc/ssl/certs" \
 	          "$(INSTALL_ROOT)/var/lib/apt/lists" "$(INSTALL_ROOT)/var/cache/apt/archives" \
 	          "$(INSTALL_ROOT)/var/lib/dpkg/info" "$(INSTALL_ROOT)/var/lib/dpkg/alternatives" \
 	          "$(INSTALL_ROOT)/var/log" "$(INSTALL_ROOT)/var/tmp" "$(INSTALL_ROOT)/var/www" \
 	          "$(INSTALL_ROOT)/run" "$(INSTALL_ROOT)/dev" "$(INSTALL_ROOT)/proc" "$(INSTALL_ROOT)/sys" \
+	          "$(INSTALL_ROOT)/opt" "$(INSTALL_ROOT)/home" "$(INSTALL_ROOT)/mnt" "$(INSTALL_ROOT)/srv" \
 	          "$(INSTALL_ROOT)/tmp" "$(INSTALL_ROOT)/root"
 	@chmod 1777 "$(INSTALL_ROOT)/tmp" "$(INSTALL_ROOT)/var/tmp"
 	@ln -sf usr/lib "$(INSTALL_ROOT)/lib"
@@ -177,6 +178,13 @@ rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative s
 	@cp examples/passwd "$(INSTALL_ROOT)/etc/passwd"
 	@cp examples/group "$(INSTALL_ROOT)/etc/group"
 	@cp examples/nsswitch.conf "$(INSTALL_ROOT)/etc/nsswitch.conf"
+	@if [ -r /etc/ssl/certs/ca-certificates.crt ]; then \
+		cp /etc/ssl/certs/ca-certificates.crt "$(INSTALL_ROOT)/etc/ssl/certs/ca-certificates.crt"; \
+	fi
+	@cp examples/install-latest-go.sh "$(INSTALL_ROOT)/usr/local/bin/install-latest-go.sh"
+	@chmod 0755 "$(INSTALL_ROOT)/usr/local/bin/install-latest-go.sh"
+	@cp examples/install-latest-mise.sh "$(INSTALL_ROOT)/usr/local/bin/install-latest-mise.sh"
+	@chmod 0755 "$(INSTALL_ROOT)/usr/local/bin/install-latest-mise.sh"
 	@build_id="$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
 	if [ -n "$(TARGET)" ]; then \
 		rb_ver="RustBox (target $(TARGET))"; \
