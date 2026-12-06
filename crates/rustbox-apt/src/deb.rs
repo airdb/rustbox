@@ -8,6 +8,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, Cursor, Read};
 use std::os::unix::fs::{self as unix_fs, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -274,6 +275,7 @@ fn is_protected_rustbox_path(rel: &str) -> bool {
             | "usr/bin/dpkg-statoverride"
             | "usr/bin/systemctl"
             | "usr/bin/update-alternatives"
+            | "usr/bin/uptime"
     )
 }
 
@@ -416,10 +418,21 @@ fn run_maint_script(
     match status {
         Ok(s) if s.success() => true,
         Ok(s) => {
-            eprintln!(
-                "W: {pkg_name}.{script_kind} ({}) exited with {s}",
-                script_path.display()
-            );
+            if s.signal() == Some(9) || s.code() == Some(137) {
+                let oom_hint = read_cgroup_oom_kills()
+                    .filter(|&n| n > 0)
+                    .map(|n| format!(" (OOM Killer; cgroup oom_kill={n})"))
+                    .unwrap_or_else(|| " (likely Out of Memory / OOM)".to_string());
+                eprintln!(
+                    "E: {pkg_name}.{script_kind} ({}) was killed by SIGKILL{oom_hint}",
+                    script_path.display()
+                );
+            } else {
+                eprintln!(
+                    "W: {pkg_name}.{script_kind} ({}) exited with {s}",
+                    script_path.display()
+                );
+            }
             false
         }
         Err(err) => {
@@ -430,4 +443,15 @@ fn run_maint_script(
             false
         }
     }
+}
+
+fn read_cgroup_oom_kills() -> Option<u64> {
+    let text = fs::read_to_string("/sys/fs/cgroup/memory.events").ok()?;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some("oom_kill") {
+            return parts.next()?.parse::<u64>().ok();
+        }
+    }
+    None
 }

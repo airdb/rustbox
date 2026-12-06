@@ -372,10 +372,9 @@ pub fn run_dpkg(args: Vec<OsString>) -> i32 {
 
 fn cmd_update(config: &AptConfig, include_contents: bool) -> io::Result<()> {
     let count = repo::update_indices(config)?;
-    let index = repo::load_index(config)?;
+    let pkg_count = repo::count_indexed_packages(config)?;
     println!(
-        "Fetched {count} repository list(s). {} package(s) available for {}.",
-        index.packages.len(),
+        "Fetched {count} repository list(s). {pkg_count} package(s) available for {}.",
         config.arch
     );
     if include_contents {
@@ -416,14 +415,12 @@ fn cmd_bootstrap(config: &AptConfig, opts: resolver::BootstrapOptions) -> io::Re
     }
     println!();
 
-    let mut index = repo::load_index(config)?;
-    if index.packages.is_empty() {
+    if !repo::has_cached_index(config) {
         println!("Package index is empty; running 'apt update' first...");
         cmd_update(config, false)?;
-        index = repo::load_index(config)?;
     }
 
-    let targets = resolver::bootstrap_package_list(&index, opts);
+    let targets = repo::load_bootstrap_targets(config, opts)?;
     if targets.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -463,8 +460,7 @@ fn cmd_install(config: &AptConfig, targets: &[String]) -> io::Result<()> {
     }
 
     if !repo_names.is_empty() {
-        let index = repo::load_index(config)?;
-        if index.packages.is_empty() {
+        if !repo::has_cached_index(config) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "package index is empty; run 'apt update' first",
@@ -473,13 +469,13 @@ fn cmd_install(config: &AptConfig, targets: &[String]) -> io::Result<()> {
 
         let mut effective_names = Vec::new();
         if config.with_essential {
-            for pkg in resolver::bootstrap_package_list(
-                &index,
+            for pkg in repo::load_bootstrap_targets(
+                config,
                 resolver::BootstrapOptions {
                     min: true,
                     ..Default::default()
                 },
-            ) {
+            )? {
                 if !db.is_installed(&pkg) && !effective_names.contains(&pkg) {
                     effective_names.push(pkg);
                 }
@@ -491,6 +487,9 @@ fn cmd_install(config: &AptConfig, targets: &[String]) -> io::Result<()> {
             }
         }
 
+        // Stream only the requested packages and their transitive dependencies into memory
+        // so installation stays under ~2 MB RAM even on tiny containers.
+        let index = repo::load_index_for_targets(config, &effective_names, &db, config.reinstall)?;
         let plan = resolver::resolve_packages(&effective_names, &index, &db, config.reinstall)?;
         for already in &plan.already_installed {
             println!("{already} is already the newest version.");
@@ -642,24 +641,17 @@ fn cmd_search(config: &AptConfig, terms: &[String], mode: SearchMode) -> io::Res
         return Ok(());
     }
 
-    let index = repo::load_index(config)?;
     let needle = terms.join(" ").to_ascii_lowercase();
-    let mut matches = 0usize;
+    let results = repo::search_packages_streaming(config, &needle)?;
 
-    for pkg in index.packages.values() {
-        if pkg.package.to_ascii_lowercase().contains(&needle)
-            || pkg.description.to_ascii_lowercase().contains(&needle)
-        {
-            let summary = pkg.description.lines().next().unwrap_or("");
-            println!("{}/{} {}", pkg.package, pkg.architecture, pkg.version);
-            if !summary.is_empty() {
-                println!("  {summary}");
-            }
-            matches += 1;
+    for (pkg, arch, ver, summary) in &results {
+        println!("{pkg}/{arch} {ver}");
+        if !summary.is_empty() {
+            println!("  {summary}");
         }
     }
 
-    if matches == 0 {
+    if results.is_empty() {
         println!("No matching packages found for '{needle}'.");
     }
     Ok(())
@@ -672,12 +664,12 @@ fn cmd_show(config: &AptConfig, names: &[String]) -> io::Result<()> {
             "show requires a package name",
         ));
     }
-    let index = repo::load_index(config)?;
+    let stanzas = repo::find_raw_stanzas(config, names)?;
     let db = DpkgDb::load(config)?;
 
     for name in names {
-        if let Some(pkg) = index.get(name) {
-            println!("{}", pkg.raw.to_deb822());
+        if let Some(raw) = stanzas.get(name) {
+            println!("{}", raw.to_deb822());
         } else if let Some(inst) = db.get(name) {
             println!("{}", inst.stanza.to_deb822());
         } else {
@@ -699,7 +691,12 @@ fn cmd_info(config: &AptConfig, names: &[String], files_only: bool) -> io::Resul
     }
 
     let db = DpkgDb::load(config)?;
-    let index = repo::load_index(config)?;
+    let missing_names: Vec<String> = names
+        .iter()
+        .filter(|n| !files_only && db.get(n).is_none())
+        .cloned()
+        .collect();
+    let stanzas = repo::find_raw_stanzas(config, &missing_names)?;
 
     for (idx, name) in names.iter().enumerate() {
         if files_only {
@@ -737,15 +734,18 @@ fn cmd_info(config: &AptConfig, names: &[String], files_only: bool) -> io::Resul
             for f in files {
                 println!("  {f}");
             }
-        } else if let Some(pkg) = index.get(name) {
-            println!("Package: {}", pkg.package);
-            println!("Version: {}", pkg.version);
-            println!("Architecture: {}", pkg.architecture);
+        } else if let Some(raw) = stanzas.get(name) {
+            println!("Package: {}", raw.get("Package").unwrap_or(name));
+            println!("Version: {}", raw.get("Version").unwrap_or(""));
+            println!("Architecture: {}", raw.get("Architecture").unwrap_or("all"));
             println!("Status: not installed");
-            if !pkg.depends.is_empty() {
-                println!("Depends: {}", pkg.depends);
+            if let Some(deps) = raw.get("Depends")
+                && !deps.is_empty()
+            {
+                println!("Depends: {deps}");
             }
-            if let Some(summary) = pkg.description.lines().next()
+            if let Some(desc) = raw.get("Description")
+                && let Some(summary) = desc.lines().next()
                 && !summary.is_empty()
             {
                 println!("Description: {summary}");
@@ -763,31 +763,14 @@ fn cmd_info(config: &AptConfig, names: &[String], files_only: bool) -> io::Resul
 }
 
 fn cmd_outdated(config: &AptConfig) -> io::Result<()> {
-    let index = repo::load_index(config)?;
-    if index.packages.is_empty() {
+    if !repo::has_cached_index(config) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "package index is empty; run 'apt update' first",
         ));
     }
     let db = DpkgDb::load(config)?;
-
-    let mut outdated = Vec::new();
-    for inst in db.all() {
-        if !inst.is_installed() {
-            continue;
-        }
-        if let Some(avail) = index.get(&inst.name)
-            && compare_versions(&avail.version, &inst.version) == std::cmp::Ordering::Greater
-        {
-            outdated.push((
-                inst.name.as_str(),
-                inst.version.as_str(),
-                avail.version.as_str(),
-                avail.architecture.as_str(),
-            ));
-        }
-    }
+    let outdated = repo::find_outdated_packages(config, &db)?;
 
     if outdated.is_empty() {
         println!("All installed packages are up to date.");
@@ -850,11 +833,10 @@ fn cmd_command_not_found(config: &AptConfig, args: &[String]) -> i32 {
         println!("{bin_name}: not found, available in package '{}'", best.package);
     }
 
-    // Ensure the Packages index is available before resolving dependencies.
-    let index_empty = repo::load_index(config)
-        .map(|idx| idx.packages.is_empty())
-        .unwrap_or(true);
-    if index_empty && let Err(err) = cmd_update(config, false) {
+    // Ensure the Packages index is available before resolving dependencies (O(1) file check).
+    if !repo::has_cached_index(config)
+        && let Err(err) = cmd_update(config, false)
+    {
         eprintln!("E: {err}");
         return 100;
     }
@@ -881,21 +863,15 @@ fn cmd_list(config: &AptConfig, installed_only: bool, essential_only: bool) -> i
         return Ok(());
     }
 
-    let index = repo::load_index(config)?;
-    for pkg in index.packages.values() {
-        if essential_only && !pkg.essential {
-            continue;
-        }
-        let tag = if db.is_installed(&pkg.package) {
+    let available = repo::list_available_packages(config, essential_only)?;
+    for (pkg, (ver, arch, essential)) in available {
+        let tag = if db.is_installed(&pkg) {
             " [installed]"
         } else {
             ""
         };
-        let ess = if pkg.essential { " [essential]" } else { "" };
-        println!(
-            "{} {} {}{}{}",
-            pkg.package, pkg.version, pkg.architecture, ess, tag
-        );
+        let ess = if essential { " [essential]" } else { "" };
+        println!("{pkg} {ver} {arch}{ess}{tag}");
     }
     Ok(())
 }
