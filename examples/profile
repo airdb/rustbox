@@ -10,6 +10,8 @@ case "$-" in
         if [ -t 1 ] && [ -r /etc/motd ] && [ -z "${RUSTBOX_MOTD_SHOWN:-}" ]; then
             export RUSTBOX_MOTD_SHOWN=1
             cat /etc/motd
+            echo ""
+            rustbox --version 2>/dev/null || true
         fi
 
         _rustbox_report_oom() {

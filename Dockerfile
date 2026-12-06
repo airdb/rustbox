@@ -7,6 +7,8 @@ FROM rust:1-alpine AS builder
 
 ARG FEATURES=""
 ARG NO_DEFAULT_FEATURES="0"
+ARG RUSTBOX_GIT_SHA=""
+ARG RUSTBOX_BUILD_TIME=""
 
 RUN apk add --no-cache build-base
 
@@ -27,6 +29,8 @@ RUN set -eux; \
     if [ -n "${FEATURES}" ]; then \
         EXTRA_FLAGS="${EXTRA_FLAGS} --features ${FEATURES}"; \
     fi; \
+    RUSTBOX_GIT_SHA="${RUSTBOX_GIT_SHA}" \
+    RUSTBOX_BUILD_TIME="${RUSTBOX_BUILD_TIME}" \
     RUSTFLAGS="-C target-feature=+crt-static" \
         cargo build --release --locked --target "${HOST_TRIPLE}" -p rustbox ${EXTRA_FLAGS}; \
     cp "/src/target/${HOST_TRIPLE}/release/rustbox" /src/rustbox-static
@@ -70,6 +74,10 @@ RUN set -eux; \
     cp /src/examples/passwd /rootfs/etc/passwd; \
     cp /src/examples/group /rootfs/etc/group; \
     cp /src/examples/nsswitch.conf /rootfs/etc/nsswitch.conf; \
+    BUILD_ID="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+    RUSTBOX_VER="$(/rootfs/bin/rustbox --version)"; \
+    printf 'NAME="RustBox OSFun/Linux"\nID=rustbox\nVERSION_ID="0.1"\nPRETTY_NAME="RustBox OSFun/Linux 0.1"\nBUILD_ID="%s"\nHOME_URL="https://github.com/airdb/rustbox"\nRUSTBOX_VERSION="%s"\n' \
+        "${BUILD_ID}" "${RUSTBOX_VER}" > /rootfs/etc/os-release; \
     printf '127.0.0.1\tlocalhost\n::1\t\tlocalhost\n' > /rootfs/etc/hosts; \
     printf '#!/bin/sh\necho "RustBox container initialized."\n' > /rootfs/etc/init.d/rcS; \
     chmod 0755 /rootfs/etc/init.d/rcS

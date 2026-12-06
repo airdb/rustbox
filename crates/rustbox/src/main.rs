@@ -35,6 +35,9 @@ use applets::AppletCategory;
 use applets::{Applet, AppletKind};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const BUILD_TIME: &str = env!("RUSTBOX_BUILD_TIME");
+const GIT_SHA: &str = env!("RUSTBOX_GIT_SHA");
+const BUILD_TARGET: &str = env!("RUSTBOX_TARGET");
 
 fn main() {
     let applets = applets::all_applets();
@@ -163,8 +166,14 @@ fn print_version(applets: &[Applet]) {
         "rustbox-apt",
     ];
 
+    let build_meta = if GIT_SHA == "unknown" {
+        format!("built {BUILD_TIME}, {BUILD_TARGET}")
+    } else {
+        format!("{GIT_SHA}, built {BUILD_TIME}, {BUILD_TARGET}")
+    };
+
     println!(
-        "RustBox v{VERSION} (multi-call binary: {}, {} applets)",
+        "RustBox v{VERSION} ({build_meta}; {}, {} applets)",
         parts.join(" + "),
         applets.len()
     );

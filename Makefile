@@ -177,6 +177,14 @@ rootfs: build ## Assemble a minimal self-contained Linux rootfs (with relative s
 	@cp examples/passwd "$(INSTALL_ROOT)/etc/passwd"
 	@cp examples/group "$(INSTALL_ROOT)/etc/group"
 	@cp examples/nsswitch.conf "$(INSTALL_ROOT)/etc/nsswitch.conf"
+	@build_id="$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+	if [ -n "$(TARGET)" ]; then \
+		rb_ver="RustBox (target $(TARGET))"; \
+	else \
+		rb_ver="$$("$(INSTALL_ROOT)/bin/rustbox" --version)"; \
+	fi; \
+	printf 'NAME="RustBox OSFun/Linux"\nID=rustbox\nVERSION_ID="0.1"\nPRETTY_NAME="RustBox OSFun/Linux 0.1"\nBUILD_ID="%s"\nHOME_URL="https://github.com/airdb/rustbox"\nRUSTBOX_VERSION="%s"\n' \
+		"$$build_id" "$$rb_ver" > "$(INSTALL_ROOT)/etc/os-release"
 	@printf '#!/bin/sh\nmount -t proc proc /proc 2>/dev/null || true\nmount -t sysfs sysfs /sys 2>/dev/null || true\necho "RustBox rootfs initialized."\n' \
 		> "$(INSTALL_ROOT)/etc/init.d/rcS"
 	@chmod 0755 "$(INSTALL_ROOT)/etc/init.d/rcS"
@@ -198,6 +206,7 @@ docker-build: ## Build FROM scratch Docker image (IMAGE_NAME:IMAGE_TAG, respects
 		--target "$(DOCKER_TARGET)" \
 		--build-arg "FEATURES=$(FEATURES)" \
 		--build-arg "NO_DEFAULT_FEATURES=$(NO_DEFAULT_FEATURES)" \
+		--build-arg "RUSTBOX_GIT_SHA=$$(git rev-parse --short HEAD 2>/dev/null || true)" \
 		-t "$(IMAGE_NAME):$(IMAGE_TAG)" .
 
 docker-build-init: ## Build FROM scratch Docker image with /sbin/init as PID 1 ENTRYPOINT

@@ -94,6 +94,25 @@ fn list_and_version_include_all_subsystems() {
     assert!(full_list.lines().any(|l| l == "usr/bin/dpkg-maintscript-helper"));
     assert!(full_list.lines().any(|l| l == "usr/bin/update-alternatives"));
     assert!(full_list.lines().any(|l| l == "linuxrc"));
+
+    let ver = Command::new(rustbox_bin())
+        .arg("--version")
+        .output()
+        .expect("run rustbox --version");
+    assert!(ver.status.success());
+    let ver_str = String::from_utf8_lossy(&ver.stdout);
+    assert!(
+        ver_str.starts_with("RustBox v"),
+        "unexpected --version output: {ver_str}"
+    );
+    assert!(
+        ver_str.contains("built ") && ver_str.contains(" UTC"),
+        "--version should include UTC build timestamp: {ver_str}"
+    );
+    assert!(
+        ver_str.contains("applets"),
+        "--version should include applet count: {ver_str}"
+    );
 }
 
 #[test]
