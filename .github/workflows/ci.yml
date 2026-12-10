@@ -37,8 +37,12 @@ jobs:
           cargo clippy -p rustbox --no-default-features --features init,shell -- -D warnings
           cargo clippy -p rustbox --no-default-features --features init,apt -- -D warnings
 
-      - name: Validate examples/profile syntax via RustBox bash
-        run: cargo run --quiet -- bash -n examples/profile
+      - name: Validate shell scripts via RustBox bash & sh
+        run: |
+          cargo run --quiet -- bash -n examples/profile
+          cargo run --quiet -- sh -n examples/profile
+          cargo run --quiet -- bash -n examples/install-latest-go.sh
+          cargo run --quiet -- bash -n examples/install-latest-mise.sh
 
   docker-smoke:
     name: Docker FROM scratch Smoke Test (64MB RAM)
@@ -71,7 +75,14 @@ jobs:
       - name: End-to-end low-memory (64MB) APT + systemctl + uptime smoke test
         run: |
           docker run --rm --memory=64m --memory-swap=64m rustbox:ci /bin/bash -euc '
-            rustbox --version
+            test "$(pwd)" = "/root"
+            rustbox -v | grep -q " UTC,"
+            rustbox --version | grep -q "applets"
+            grep -q "^BUILD_ID=" /etc/os-release
+            test -s /etc/ssl/certs/ca-certificates.crt
+            test -d /opt && test -d /srv && test -d /home && test -d /mnt
+            /usr/local/bin/install-latest-go.sh --help >/dev/null
+            /usr/local/bin/install-latest-mise.sh --help >/dev/null
             uptime | grep -q "container up"
             apt update
             apt install -y jq procps nginx

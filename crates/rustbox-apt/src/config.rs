@@ -86,9 +86,11 @@ impl AptConfig {
         self.path("var/lib/dpkg/info")
     }
 
-    /// Build an HTTP/HTTPS client with embedded root certificates (`webpki-roots`).
+    /// Build an HTTP/HTTPS client with embedded root certificates (`webpki-roots`)
+    /// and automatic `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` environment support.
     pub fn http_agent(&self) -> Agent {
         Agent::config_builder()
+            .proxy(ureq::Proxy::try_from_env())
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
             .timeout_recv_body(Some(Duration::from_secs(300)))
@@ -116,7 +118,7 @@ pub fn detect_debian_arch() -> &'static str {
 /// Default Debian 12 (bookworm) `sources.list` content.
 pub const DEFAULT_DEBIAN_SOURCES_LIST: &str = "\
 # RustBox default Debian 12 (bookworm) APT repositories
-deb http://deb.debian.org/debian bookworm main contrib non-free-firmware
-deb http://deb.debian.org/debian bookworm-updates main contrib non-free-firmware
-deb http://security.debian.org/debian-security bookworm-security main contrib non-free-firmware
+deb https://deb.debian.org/debian bookworm main contrib non-free-firmware
+deb https://deb.debian.org/debian bookworm-updates main contrib non-free-firmware
+deb https://security.debian.org/debian-security bookworm-security main contrib non-free-firmware
 ";

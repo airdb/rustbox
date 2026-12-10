@@ -54,12 +54,14 @@ rustbox/
 ├── docker-compose.yaml                # rustbox / rustbox-init / rustbox-minimal 服务编排
 ├── Makefile                           # 构建、测试、裁剪、rootfs、initramfs 与 Docker 快捷命令
 ├── changelog/                         # 按日期记录的迭代变更日志
+├── docs/                              # 架构与演进规划文档（含 VM / IoT OS 路线图）
 ├── examples/
 │   ├── inittab / inittab.docker       # Linux rootfs / 容器 PID 1 用 /etc/inittab
 │   ├── inittab.local                  # macOS / 非 PID 1 本地安全体验用 inittab
-│   ├── sources.list                   # 默认 Debian Bookworm APT 源配置
+│   ├── sources.list                   # 默认 Debian Bookworm HTTPS APT 源配置
 │   ├── passwd / group / nsswitch.conf # 标准 Debian base-passwd 静态系统账号与解析配置
-│   └── issue / motd / profile         # 系统标识、登录欢迎横幅与 command-not-found Shell Hook
+│   ├── issue / motd / profile         # 系统标识、登录欢迎横幅、内置 Tab 补全与 command-not-found Hook
+│   └── install-latest-{go,mise}.sh    # 内置于 /usr/local/bin 的 Go / mise 一键安装脚本
 └── crates/
     ├── rustbox/                       # 多调用主二进制（集成全部子系统）
     │   └── src/
@@ -161,7 +163,7 @@ docker buildx build \
 ### 构建与测试
 
 ```bash
-# 运行全部 37 项单元与集成测试
+# 运行全部单元与集成测试
 cargo test --workspace
 
 # 构建优化后的 Release 单二进制
@@ -211,7 +213,8 @@ cargo build --release --no-default-features --features init,apt
 ## BusyBox 风格多调用用法
 
 ```bash
-# 查看版本与所有已编译 applet
+# 查看精简/完整版本（含编译时间戳、Git SHA 与目标平台）及所有已编译 applet
+rustbox -v
 rustbox --version
 rustbox --list
 rustbox --list-full

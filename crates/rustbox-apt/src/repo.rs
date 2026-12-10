@@ -133,6 +133,12 @@ fn update_flat_source(
             }
             Err(e) => {
                 let _ = fs::remove_file(&tmp_dl);
+                if is_local_fs_error(&e) {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("cannot write to '{}': {e}", config.lists_dir().display()),
+                    ));
+                }
                 errors.push(format!("{ext}: {e}"));
             }
         }
@@ -222,6 +228,12 @@ fn update_dist_source(
                     }
                     Err(e) => {
                         let _ = fs::remove_file(&tmp_dl);
+                        if is_local_fs_error(&e) {
+                            return Err(io::Error::new(
+                                e.kind(),
+                                format!("cannot write to '{}': {e}", config.lists_dir().display()),
+                            ));
+                        }
                         errors.push(format!("{rel_path}: {e}"));
                     }
                 }
@@ -1065,8 +1077,17 @@ pub fn update_contents(config: &AptConfig) -> io::Result<usize> {
                             group_ok = true;
                             break;
                         }
-                        Err(_) => {
+                        Err(e) => {
                             let _ = fs::remove_file(&tmp);
+                            if is_local_fs_error(&e) {
+                                return Err(io::Error::new(
+                                    e.kind(),
+                                    format!(
+                                        "cannot write to '{}': {e}",
+                                        config.lists_dir().display()
+                                    ),
+                                ));
+                            }
                         }
                     }
                 }
@@ -1384,6 +1405,15 @@ fn http_download_to_file(
     Ok(total)
 }
 
+fn is_local_fs_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied
+            | io::ErrorKind::ReadOnlyFilesystem
+            | io::ErrorKind::StorageFull
+    )
+}
+
 /// Download with retry on transient HTTP/network errors (skips retry on HTTP 404 or local FS errors).
 fn http_download_to_file_with_retry(
     agent: &ureq::Agent,
@@ -1401,14 +1431,9 @@ fn http_download_to_file_with_retry(
                 let msg = e.to_string();
                 let is_not_found =
                     msg.contains("status code 404") || msg.contains("http status: 404");
-                let is_local_fs_err = matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied
-                        | io::ErrorKind::ReadOnlyFilesystem
-                        | io::ErrorKind::StorageFull
-                );
+                let local_fs = is_local_fs_error(&e);
                 last_err = Some(e);
-                if is_not_found || is_local_fs_err || attempt == attempts {
+                if is_not_found || local_fs || attempt == attempts {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500 * attempt as u64));
