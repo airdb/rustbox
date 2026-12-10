@@ -1042,16 +1042,140 @@ pub fn has_cached_contents(config: &AptConfig) -> bool {
     rd.flatten().any(|e| {
         e.file_name()
             .to_str()
-            .is_some_and(|n| n.contains("_Contents-"))
+            .is_some_and(|n| n.contains("_Contents-") && !n.ends_with(".part"))
     })
+}
+
+/// Fast O(1)-RAM check whether an exact `Package: <pkg_name>` exists in cached `*_Packages`.
+pub fn has_package_in_index(config: &AptConfig, pkg_name: &str) -> bool {
+    let Ok(files) = list_package_files(config) else {
+        return false;
+    };
+    let needle = format!("Package: {pkg_name}");
+    for path in files {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if line.trim_end_matches(['\r', '\n']) == needle {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Instant zero-network lookup table for common Linux / DevOps CLI commands -> Debian package.
+pub fn lookup_well_known_command(bin_name: &str) -> Option<&'static str> {
+    match bin_name {
+        // Networking & DNS
+        "ifconfig" | "netstat" | "arp" | "route" | "mii-tool" => Some("net-tools"),
+        "ip" | "ss" | "tc" | "bridge" => Some("iproute2"),
+        "dig" | "nslookup" | "host" => Some("dnsutils"),
+        "ping" | "ping6" => Some("iputils-ping"),
+        "nc" | "netcat" => Some("netcat-openbsd"),
+        "curl" => Some("curl"),
+        "wget" => Some("wget"),
+        "traceroute" | "traceroute6" => Some("traceroute"),
+        "mtr" => Some("mtr-tiny"),
+        "tcpdump" => Some("tcpdump"),
+        "nmap" => Some("nmap"),
+        "socat" => Some("socat"),
+        "whois" => Some("whois"),
+        "ssh" | "scp" | "sftp" | "ssh-keygen" | "ssh-copy-id" => Some("openssh-client"),
+        "sshd" => Some("openssh-server"),
+        "rsync" => Some("rsync"),
+        "iptables" | "ip6tables" => Some("iptables"),
+        "ab" | "htpasswd" => Some("apache2-utils"),
+
+        // Editors, pagers, and terminal tools
+        "vim" | "vi" | "vimdiff" => Some("vim"),
+        "nano" => Some("nano"),
+        "less" => Some("less"),
+        "tmux" => Some("tmux"),
+        "screen" => Some("screen"),
+        "htop" => Some("htop"),
+        "top" | "pgrep" | "pkill" | "watch" | "sysctl" | "vmstat" => Some("procps"),
+        "tree" => Some("tree"),
+        "jq" => Some("jq"),
+        "fzf" => Some("fzf"),
+        "rg" => Some("ripgrep"),
+        "batcat" => Some("bat"),
+        "fdfind" => Some("fd-find"),
+        "ag" => Some("silversearcher-ag"),
+
+        // System diagnostics & core utilities
+        "lsof" => Some("lsof"),
+        "strace" => Some("strace"),
+        "file" => Some("file"),
+        "awk" | "mawk" => Some("mawk"),
+        "gawk" => Some("gawk"),
+        "diff" | "cmp" | "sdiff" => Some("diffutils"),
+        "patch" => Some("patch"),
+        "bc" | "dc" => Some("bc"),
+        "openssl" => Some("openssl"),
+        "gpg" | "gpg2" => Some("gnupg"),
+        "sudo" => Some("sudo"),
+        "man" => Some("man-db"),
+        "crontab" => Some("cron"),
+        "lsblk" | "blkid" | "mount" | "umount" | "fdisk" | "dmesg" | "setpriv" | "nsenter"
+        | "unshare" | "flock" | "lscpu" => Some("util-linux"),
+        "lspci" => Some("pciutils"),
+        "lsusb" => Some("usbutils"),
+        "tput" | "reset" => Some("ncurses-bin"),
+
+        // Compression & archives
+        "zip" => Some("zip"),
+        "unzip" => Some("unzip"),
+        "xz" | "unxz" | "xzcat" => Some("xz-utils"),
+        "zstd" | "unzstd" | "zstdcat" => Some("zstd"),
+        "bzip2" | "bunzip2" | "bzcat" => Some("bzip2"),
+        "7z" => Some("p7zip-full"),
+
+        // Development, runtimes, databases & servers
+        "git" => Some("git"),
+        "make" => Some("make"),
+        "gcc" | "cc" => Some("gcc"),
+        "g++" => Some("g++"),
+        "clang" => Some("clang"),
+        "cmake" => Some("cmake"),
+        "pkg-config" => Some("pkg-config"),
+        "python3" | "python" => Some("python3"),
+        "pip3" | "pip" => Some("python3-pip"),
+        "node" | "nodejs" => Some("nodejs"),
+        "npm" => Some("npm"),
+        "ruby" => Some("ruby"),
+        "perl" => Some("perl"),
+        "sqlite3" => Some("sqlite3"),
+        "psql" => Some("postgresql-client"),
+        "mysql" => Some("default-mysql-client"),
+        "redis-cli" => Some("redis-tools"),
+        "nginx" => Some("nginx"),
+        "haproxy" => Some("haproxy"),
+        _ => None,
+    }
 }
 
 /// Download and cache compressed `Contents-<arch>.gz` (and `Contents-all.gz`) indices
 /// from configured `deb` sources into `/var/lib/apt/lists/`.
 ///
-/// Files are stored compressed so disk usage stays small (~12 MB instead of ~400 MB)
-/// and searched via streaming decompression in O(1) memory.
+/// Builds a lightweight plain-text `.binindex` sidecar (~200 KB) alongside each compressed
+/// index so binary lookups finish in milliseconds without re-decompressing 10–40 MB of gzip.
 pub fn update_contents(config: &AptConfig) -> io::Result<usize> {
+    update_contents_filtered(config, true)
+}
+
+/// Synchronize `Contents` indices; set `include_all = false` to skip the ~32 MB `Contents-all.gz`
+/// when only architecture-specific binary indices are needed.
+pub fn update_contents_filtered(config: &AptConfig, include_all: bool) -> io::Result<usize> {
     let sources = load_sources(config)?;
     if sources.is_empty() {
         return Err(io::Error::new(
@@ -1090,10 +1214,12 @@ pub fn update_contents(config: &AptConfig) -> io::Result<usize> {
                 format!("{comp}/Contents-{}.gz", config.arch),
                 format!("{comp}/Contents-{}.xz", config.arch),
             ]);
-            candidate_groups.push(vec![
-                format!("{comp}/Contents-all.gz"),
-                format!("{comp}/Contents-all.xz"),
-            ]);
+            if include_all {
+                candidate_groups.push(vec![
+                    format!("{comp}/Contents-all.gz"),
+                    format!("{comp}/Contents-all.xz"),
+                ]);
+            }
         }
         // Fallback for repositories that publish suite-level Contents-<arch>.gz.
         candidate_groups.push(vec![
@@ -1126,6 +1252,7 @@ pub fn update_contents(config: &AptConfig) -> io::Result<usize> {
                         Ok(nbytes) => {
                             println!("Get: {url} [{}]", format_size(nbytes));
                             fs::rename(&tmp, &dst)?;
+                            let _ = build_bin_sidecar(&dst);
                             fetched += 1;
                             group_ok = true;
                             break;
@@ -1154,6 +1281,70 @@ pub fn update_contents(config: &AptConfig) -> io::Result<usize> {
     Ok(fetched)
 }
 
+fn bin_sidecar_path(contents_path: &Path) -> PathBuf {
+    let mut name = contents_path.as_os_str().to_os_string();
+    name.push(".binindex");
+    PathBuf::from(name)
+}
+
+/// Extract only `bin/` / `sbin/` / `usr/bin/` / `usr/sbin/` lines into a tiny plain-text
+/// `.binindex` sidecar (~200 KB) so binary lookups avoid re-decompressing 10–40 MB of gzip.
+fn build_bin_sidecar(contents_path: &Path) -> io::Result<PathBuf> {
+    let sidecar = bin_sidecar_path(contents_path);
+    let tmp = sidecar.with_extension("binindex.part");
+    let fname = contents_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+
+    let write_res = (|| -> io::Result<()> {
+        let mut writer = BufWriter::with_capacity(64 * 1024, File::create(&tmp)?);
+        if fname.ends_with(".gz") {
+            let reader =
+                BufReader::with_capacity(64 * 1024, GzDecoder::new(File::open(contents_path)?));
+            copy_bin_lines(reader, &mut writer)?;
+        } else if fname.ends_with(".xz") {
+            let tmp_plain = contents_path.with_extension("xz.scan.tmp");
+            {
+                let mut plain_out = BufWriter::with_capacity(64 * 1024, File::create(&tmp_plain)?);
+                decompress_file_to_writer(fname, contents_path, &mut plain_out)?;
+                plain_out.flush()?;
+            }
+            let scan_res = File::open(&tmp_plain)
+                .and_then(|f| copy_bin_lines(BufReader::with_capacity(64 * 1024, f), &mut writer));
+            let _ = fs::remove_file(&tmp_plain);
+            scan_res?;
+        } else {
+            let reader = BufReader::with_capacity(64 * 1024, File::open(contents_path)?);
+            copy_bin_lines(reader, &mut writer)?;
+        }
+        writer.flush()
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, &sidecar)?;
+    Ok(sidecar)
+}
+
+fn copy_bin_lines<R: BufRead, W: Write>(mut reader: R, writer: &mut W) -> io::Result<()> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if is_bin_prefix(trimmed) {
+            writer.write_all(trimmed.as_bytes())?;
+            writer.write_all(b"\n")?;
+        }
+    }
+    Ok(())
+}
+
 /// Stream-search cached `Contents-*` indices (and locally installed dpkg `.list` files)
 /// for packages providing a matching executable (`bin_only == true`) or file path (`bin_only == false`).
 pub fn search_contents(
@@ -1177,12 +1368,29 @@ pub fn search_contents(
             .filter(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("_Contents-"))
+                    .is_some_and(|n| n.contains("_Contents-") && !n.ends_with(".binindex") && !n.ends_with(".part"))
             })
             .collect();
         files.sort();
 
         for path in files {
+            // Fast path for binary searches: use (or lazily build once) the tiny `.binindex` sidecar
+            // (~200 KB plain text) instead of re-decompressing 10–40 MB of gzip on every lookup.
+            if bin_only {
+                let sidecar = bin_sidecar_path(&path);
+                let sidecar_path = if sidecar.is_file() {
+                    Some(sidecar)
+                } else {
+                    build_bin_sidecar(&path).ok()
+                };
+                if let Some(sc) = sidecar_path
+                    && let Ok(f) = File::open(&sc)
+                {
+                    scan_contents_reader(BufReader::with_capacity(64 * 1024, f), needle, true, &mut seen, &mut results)?;
+                    continue;
+                }
+            }
+
             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if fname.ends_with(".gz") {
                 let file = File::open(&path)?;
@@ -1599,5 +1807,36 @@ SHA256:
                 "main/binary-arm64/by-hash/SHA256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
             )
         );
+    }
+
+    #[test]
+    fn well_known_command_lookup_and_bin_sidecar_work() {
+        assert_eq!(lookup_well_known_command("ifconfig"), Some("net-tools"));
+        assert_eq!(lookup_well_known_command("dig"), Some("dnsutils"));
+        assert_eq!(lookup_well_known_command("ss"), Some("iproute2"));
+        assert_eq!(lookup_well_known_command("definitely-a-typo"), None);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "rustbox-apt-sidecar-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let contents = tmp.join("deb.debian.org_debian_dists_bookworm_main_Contents-arm64");
+        fs::write(
+            &contents,
+            "usr/share/doc/foo/README.md misc/foo\nusr/sbin/ifconfig net/net-tools\n",
+        )
+        .unwrap();
+
+        let sidecar = build_bin_sidecar(&contents).unwrap();
+        let text = fs::read_to_string(&sidecar).unwrap();
+        assert!(text.contains("usr/sbin/ifconfig net/net-tools"));
+        assert!(!text.contains("README.md"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

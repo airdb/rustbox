@@ -659,8 +659,11 @@ fn cmd_search(config: &AptConfig, terms: &[String], mode: SearchMode) -> io::Res
     if mode != SearchMode::Package {
         let bin_only = mode == SearchMode::Bin;
         if !repo::has_cached_contents(config) {
-            println!("Contents index not cached yet; fetching Contents-{} (first time only)...", config.arch);
-            match repo::update_contents(config) {
+            println!(
+                "Contents index not cached yet; fetching Contents-{} (first time only)...",
+                config.arch
+            );
+            match repo::update_contents_filtered(config, !bin_only) {
                 Ok(n) if n > 0 => {
                     println!("Fetched {n} file contents index(es).");
                 }
@@ -842,8 +845,13 @@ fn cmd_outdated(config: &AptConfig) -> io::Result<()> {
     Ok(())
 }
 
-/// Look up an unknown executable in the APT `Contents` index and install its package if found.
-/// Returns `127` silently if not found in any configured repository (preserving `command not found`).
+/// Look up an unknown executable and offer to install its Debian package.
+///
+/// Lookup order is optimized to stay instantaneous (never silently downloading 40+ MB of
+/// Debian `Contents-*.gz` on every interactive typo):
+/// 1. Built-in well-known CLI command table (0 ms, 0 network: `ifconfig` -> `net-tools`, etc.)
+/// 2. Cached `Contents` / `.binindex` sidecar if already present on disk (< 5 ms, 0 network)
+/// 3. Exact package-name match in cached `*_Packages` (< 30 ms, 0 network)
 fn cmd_command_not_found(config: &AptConfig, args: &[String]) -> i32 {
     let Some(bin_name) = args.first().map(String::as_str) else {
         return 127;
@@ -852,39 +860,51 @@ fn cmd_command_not_found(config: &AptConfig, args: &[String]) -> i32 {
         return 127;
     }
 
-    if !repo::has_cached_contents(config) {
-        // Fetch file contents index once on demand; stay silent and return 127 if offline.
-        if repo::update_contents(config).unwrap_or(0) == 0 {
-            return 127;
-        }
+    let mut target_pkg: Option<String> = None;
+    let mut alternatives: Vec<String> = Vec::new();
+
+    // 1. Instant built-in well-known command -> Debian package lookup (0 ms, 0 network).
+    if let Some(pkg) = repo::lookup_well_known_command(bin_name) {
+        target_pkg = Some(pkg.to_string());
     }
 
-    let Ok(matches) = repo::resolve_binary_packages(config, bin_name) else {
-        return 127;
-    };
-    let Some(best) = matches.first() else {
+    // 2. Local cached Contents / `.binindex` lookup (if already downloaded via `apt update --contents`
+    //    or `apt search --bin`). Never blocks on a 40+ MB background download.
+    if target_pkg.is_none()
+        && repo::has_cached_contents(config)
+        && let Ok(matches) = repo::resolve_binary_packages(config, bin_name)
+        && let Some(best) = matches.first()
+    {
+        target_pkg = Some(best.package.clone());
+        alternatives = matches
+            .iter()
+            .skip(1)
+            .take(3)
+            .map(|m| m.package.clone())
+            .collect();
+    }
+
+    // 3. Exact package-name fallback in locally cached `*_Packages` (0 network).
+    if target_pkg.is_none() && repo::has_package_in_index(config, bin_name) {
+        target_pkg = Some(bin_name.to_string());
+    }
+
+    let Some(best_pkg) = target_pkg else {
         return 127;
     };
 
     let db = DpkgDb::load(config).unwrap_or_default();
-    if db.is_installed(&best.package) {
+    if db.is_installed(&best_pkg) {
         return 127;
     }
 
-    if matches.len() > 1 {
-        let others: Vec<&str> = matches
-            .iter()
-            .skip(1)
-            .take(3)
-            .map(|m| m.package.as_str())
-            .collect();
+    if !alternatives.is_empty() {
         println!(
-            "{bin_name}: not found, available in package '{}' (also in: {})",
-            best.package,
-            others.join(", ")
+            "{bin_name}: not found, available in package '{best_pkg}' (also in: {})",
+            alternatives.join(", ")
         );
     } else {
-        println!("{bin_name}: not found, available in package '{}'", best.package);
+        println!("{bin_name}: not found, available in package '{best_pkg}'");
     }
 
     // Ensure the Packages index is available before resolving dependencies (O(1) file check).
@@ -895,7 +915,7 @@ fn cmd_command_not_found(config: &AptConfig, args: &[String]) -> i32 {
         return 100;
     }
 
-    match cmd_install(config, std::slice::from_ref(&best.package)) {
+    match cmd_install(config, std::slice::from_ref(&best_pkg)) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!("E: {err}");
