@@ -91,6 +91,7 @@ impl AptConfig {
         Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_recv_body(Some(Duration::from_secs(300)))
             .user_agent(concat!("RustBox-APT/", env!("CARGO_PKG_VERSION")))
             .build()
             .into()

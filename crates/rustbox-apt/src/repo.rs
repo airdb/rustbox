@@ -111,30 +111,39 @@ fn update_flat_source(
         format!("{}/{suite_clean}", source.uri)
     };
 
+    let mut errors = Vec::new();
     for ext in ["Packages.xz", "Packages.gz", "Packages"] {
         let url = format!("{prefix}/{ext}");
         let tmp_dl = config.lists_dir().join(format!(".dl-{ext}.part"));
-        if http_download_to_file(agent, &url, &tmp_dl, None).is_ok() {
-            println!("Get: {url}");
-            let res = write_cached_list_from_file(
-                config,
-                &source.uri,
-                &source.suite,
-                None,
-                &config.arch,
-                ext,
-                &tmp_dl,
-            );
-            let _ = fs::remove_file(&tmp_dl);
-            res?;
-            return Ok(1);
+        match http_download_to_file_with_retry(agent, &url, &tmp_dl, None, 3) {
+            Ok(_) => {
+                println!("Get: {url}");
+                let res = write_cached_list_from_file(
+                    config,
+                    &source.uri,
+                    &source.suite,
+                    None,
+                    &config.arch,
+                    ext,
+                    &tmp_dl,
+                );
+                let _ = fs::remove_file(&tmp_dl);
+                res?;
+                return Ok(1);
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_dl);
+                errors.push(format!("{ext}: {e}"));
+            }
         }
-        let _ = fs::remove_file(&tmp_dl);
     }
 
     Err(io::Error::new(
         io::ErrorKind::NotFound,
-        format!("failed to fetch Packages index from flat repo '{prefix}'"),
+        format!(
+            "failed to fetch Packages index from flat repo '{prefix}': {}",
+            errors.join("; ")
+        ),
     ))
 }
 
@@ -159,7 +168,8 @@ fn update_dist_source(
         }
     };
 
-    let release_hashes = parse_release_sha256(&release_text);
+    let release_info = parse_release_info(&release_text);
+    let release_hashes = &release_info.sha256;
     let mut fetched = 0usize;
 
     for comp in &source.components {
@@ -171,44 +181,69 @@ fn update_dist_source(
         ];
 
         let mut downloaded = false;
+        let mut errors: Vec<String> = Vec::new();
         for rel_path in &candidates {
             // If Release lists files, skip formats not listed to avoid needless 404s.
             if !release_hashes.is_empty() && !release_hashes.contains_key(rel_path) {
                 continue;
             }
-            let url = format!("{dist_base}/{rel_path}");
             let expected_hash = release_hashes.get(rel_path).map(String::as_str);
             let tmp_dl = config.lists_dir().join(format!(".dl-{comp}-{}.part", config.arch));
-            match http_download_to_file(agent, &url, &tmp_dl, expected_hash) {
-                Ok(_) => {
-                    println!("Get: {url}");
-                    let res = write_cached_list_from_file(
-                        config,
-                        &source.uri,
-                        &source.suite,
-                        Some(comp),
-                        &config.arch,
-                        rel_path,
-                        &tmp_dl,
-                    );
-                    let _ = fs::remove_file(&tmp_dl);
-                    res?;
-                    fetched += 1;
-                    downloaded = true;
-                    break;
+
+            // When the repository advertises `Acquire-By-Hash: yes`, prefer `by-hash/SHA256/<hash>`
+            // first to avoid CDN cache-drift SHA256 mismatches during mirror sync windows.
+            let mut urls = Vec::with_capacity(2);
+            if release_info.acquire_by_hash
+                && let Some(hash) = expected_hash
+                && let Some(by_hash) = by_hash_rel_path(rel_path, hash)
+            {
+                urls.push(format!("{dist_base}/{by_hash}"));
+            }
+            urls.push(format!("{dist_base}/{rel_path}"));
+
+            for url in &urls {
+                match http_download_to_file_with_retry(agent, url, &tmp_dl, expected_hash, 3) {
+                    Ok(_) => {
+                        println!("Get: {url}");
+                        let res = write_cached_list_from_file(
+                            config,
+                            &source.uri,
+                            &source.suite,
+                            Some(comp),
+                            &config.arch,
+                            rel_path,
+                            &tmp_dl,
+                        );
+                        let _ = fs::remove_file(&tmp_dl);
+                        res?;
+                        fetched += 1;
+                        downloaded = true;
+                        break;
+                    }
+                    Err(e) => {
+                        let _ = fs::remove_file(&tmp_dl);
+                        errors.push(format!("{rel_path}: {e}"));
+                    }
                 }
-                Err(_) => {
-                    let _ = fs::remove_file(&tmp_dl);
-                    continue;
-                }
+            }
+            if downloaded {
+                break;
             }
         }
 
         if !downloaded {
+            let detail = if errors.is_empty() {
+                format!(
+                    "not listed in InRelease/Release (available SHA256 entries: {})",
+                    release_hashes.len()
+                )
+            } else {
+                errors.join("; ")
+            };
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!(
-                    "could not fetch Packages index for {}/{} (arch {})",
+                    "could not fetch Packages index for {}/{} (arch {}): {detail}",
                     source.suite, comp, config.arch
                 ),
             ));
@@ -918,7 +953,7 @@ pub fn download_deb(config: &AptConfig, pkg: &PackageEntry) -> io::Result<PathBu
 
     let agent = config.http_agent();
     let tmp = cache_path.with_extension("deb.part");
-    if let Err(err) = http_download_to_file(&agent, &url, &tmp, pkg.sha256.as_deref()) {
+    if let Err(err) = http_download_to_file_with_retry(&agent, &url, &tmp, pkg.sha256.as_deref(), 3) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
@@ -980,7 +1015,8 @@ pub fn update_contents(config: &AptConfig) -> io::Result<usize> {
                 Err(_) => continue,
             },
         };
-        let release_hashes = parse_release_sha256(&release_text);
+        let release_info = parse_release_info(&release_text);
+        let release_hashes = &release_info.sha256;
 
         // Build candidate relative paths for component-level and suite-level Contents files.
         let mut candidate_groups: Vec<Vec<String>> = Vec::new();
@@ -1001,26 +1037,41 @@ pub fn update_contents(config: &AptConfig) -> io::Result<usize> {
         ]);
 
         for group in candidate_groups {
+            let mut group_ok = false;
             for rel_path in group {
                 if !release_hashes.is_empty() && !release_hashes.contains_key(&rel_path) {
                     continue;
                 }
-                let url = format!("{dist_base}/{rel_path}");
                 let dst_name = sanitize_contents_name(&source.uri, &source.suite, &rel_path);
                 let dst = config.lists_dir().join(dst_name);
                 let tmp = dst.with_extension("part");
                 let expected = release_hashes.get(&rel_path).map(String::as_str);
-                match http_download_to_file(&agent, &url, &tmp, expected) {
-                    Ok(nbytes) => {
-                        println!("Get: {url} [{}]", format_size(nbytes));
-                        fs::rename(&tmp, &dst)?;
-                        fetched += 1;
-                        break;
+
+                let mut urls = Vec::with_capacity(2);
+                if release_info.acquire_by_hash
+                    && let Some(hash) = expected
+                    && let Some(by_hash) = by_hash_rel_path(&rel_path, hash)
+                {
+                    urls.push(format!("{dist_base}/{by_hash}"));
+                }
+                urls.push(format!("{dist_base}/{rel_path}"));
+
+                for url in &urls {
+                    match http_download_to_file_with_retry(&agent, url, &tmp, expected, 3) {
+                        Ok(nbytes) => {
+                            println!("Get: {url} [{}]", format_size(nbytes));
+                            fs::rename(&tmp, &dst)?;
+                            fetched += 1;
+                            group_ok = true;
+                            break;
+                        }
+                        Err(_) => {
+                            let _ = fs::remove_file(&tmp);
+                        }
                     }
-                    Err(_) => {
-                        let _ = fs::remove_file(&tmp);
-                        continue;
-                    }
+                }
+                if group_ok {
+                    break;
                 }
             }
         }
@@ -1333,19 +1384,76 @@ fn http_download_to_file(
     Ok(total)
 }
 
-fn parse_release_sha256(release_text: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
+/// Download with retry on transient HTTP/network errors (skips retry on HTTP 404 or local FS errors).
+fn http_download_to_file_with_retry(
+    agent: &ureq::Agent,
+    url: &str,
+    dest_path: &Path,
+    expected_sha256: Option<&str>,
+    max_attempts: usize,
+) -> io::Result<u64> {
+    let attempts = max_attempts.max(1);
+    let mut last_err = None;
+    for attempt in 1..=attempts {
+        match http_download_to_file(agent, url, dest_path, expected_sha256) {
+            Ok(n) => return Ok(n),
+            Err(e) => {
+                let msg = e.to_string();
+                let is_not_found =
+                    msg.contains("status code 404") || msg.contains("http status: 404");
+                let is_local_fs_err = matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied
+                        | io::ErrorKind::ReadOnlyFilesystem
+                        | io::ErrorKind::StorageFull
+                );
+                last_err = Some(e);
+                if is_not_found || is_local_fs_err || attempt == attempts {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500 * attempt as u64));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other(format!("HTTP GET '{url}' failed"))))
+}
+
+struct ReleaseInfo {
+    sha256: BTreeMap<String, String>,
+    acquire_by_hash: bool,
+}
+
+fn parse_release_info(release_text: &str) -> ReleaseInfo {
+    let mut sha256 = BTreeMap::new();
+    let mut acquire_by_hash = false;
     for stanza in parse_stanzas(release_text) {
+        if let Some(v) = stanza.get("Acquire-By-Hash")
+            && v.trim().eq_ignore_ascii_case("yes")
+        {
+            acquire_by_hash = true;
+        }
         if let Some(sha_block) = stanza.get("SHA256") {
             for line in sha_block.lines() {
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 if parts.len() >= 3 {
-                    map.insert(parts[2].to_string(), parts[0].to_string());
+                    sha256.insert(parts[2].to_string(), parts[0].to_string());
                 }
             }
         }
     }
-    map
+    ReleaseInfo {
+        sha256,
+        acquire_by_hash,
+    }
+}
+
+fn by_hash_rel_path(rel_path: &str, sha256: &str) -> Option<String> {
+    let (dir, _) = rel_path.rsplit_once('/')?;
+    let hash = sha256.trim();
+    if hash.is_empty() {
+        return None;
+    }
+    Some(format!("{dir}/by-hash/SHA256/{hash}"))
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -1384,5 +1492,34 @@ pub fn format_size(bytes: u64) -> String {
         format!("{:.1} kB", bytes as f64 / 1024.0)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_release_acquire_by_hash_and_sha256() {
+        let sample = "\
+Origin: Debian
+Suite: stable
+Codename: bookworm
+Acquire-By-Hash: yes
+SHA256:
+ 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef 8689464 main/binary-arm64/Packages.xz
+";
+        let info = parse_release_info(sample);
+        assert!(info.acquire_by_hash);
+        let hash = info
+            .sha256
+            .get("main/binary-arm64/Packages.xz")
+            .expect("missing hash");
+        assert_eq!(
+            by_hash_rel_path("main/binary-arm64/Packages.xz", hash).as_deref(),
+            Some(
+                "main/binary-arm64/by-hash/SHA256/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            )
+        );
     }
 }
