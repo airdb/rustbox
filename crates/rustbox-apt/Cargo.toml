@@ -10,6 +10,7 @@ ar = "0.9"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hex = "0.4"
 lzma-rs = "0.3"
+ring = "0.17"
 ruzstd = "0.9"
 sha2 = "0.11"
 tar = "0.4"

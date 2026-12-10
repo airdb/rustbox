@@ -15,8 +15,10 @@ This document provides concise architectural context, invariants, and workflows 
 | **Init Suite** | `crates/rustbox-init` (native to this repo) | `init`, `linuxrc`, `halt`, `poweroff`, `reboot`, `systemctl` |
 | **APT / dpkg** | `crates/rustbox-apt` (native pure-Rust to this repo) | `apt`, `apt-get`, `dpkg`, `dpkg-maintscript-helper`, `dpkg-realpath`, `dpkg-statoverride`, `update-alternatives`, `invoke-rc.d`, `update-rc.d`, `deb-systemd-helper`, `deb-systemd-invoke` |
 | **Text Utils** | `crates/rustbox/src/{grep,sed}.rs` (native pure-Rust) | `grep`, `egrep`, `fgrep`, `sed` (backed by `regex`) |
+| **Archive Utils** | `crates/rustbox/src/archive.rs` (native pure-Rust) | `tar`, `gzip`, `gunzip`, `zcat` (reusing `tar`/`flate2`/`lzma-rs`/`ruzstd`) |
+| **System & Search** | `crates/rustbox/src/{find,sysutils}.rs` (native pure-Rust) | `find`, `xargs`, `ps`, `free`, `which`, `clear`, PAM-free `su` |
 
-Total default build: **128 applets** in one binary.
+Total default build: **139 applets** in one binary.
 
 ---
 

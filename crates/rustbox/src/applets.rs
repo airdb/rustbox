@@ -13,6 +13,8 @@ pub enum AppletCategory {
     Init,
     Apt,
     Text,
+    Archive,
+    Utils,
 }
 
 /// Standard BusyBox / FHS installation directory for `--list-full` and `--install`.
@@ -234,6 +236,80 @@ pub fn all_applets() -> Vec<Applet> {
             install_dir: InstallDir::Bin,
             category: AppletCategory::Text,
             kind: AppletKind::Direct(crate::sed::sed_main),
+        });
+    }
+
+    #[cfg(feature = "archive")]
+    {
+        applets.push(Applet {
+            name: "gunzip",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Archive,
+            kind: AppletKind::Direct(crate::archive::gunzip_main),
+        });
+        applets.push(Applet {
+            name: "gzip",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Archive,
+            kind: AppletKind::Direct(crate::archive::gzip_main),
+        });
+        applets.push(Applet {
+            name: "tar",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Archive,
+            kind: AppletKind::Direct(crate::archive::tar_main),
+        });
+        applets.push(Applet {
+            name: "zcat",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Archive,
+            kind: AppletKind::Direct(crate::archive::zcat_main),
+        });
+    }
+
+    #[cfg(feature = "utils")]
+    {
+        applets.push(Applet {
+            name: "clear",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Utils,
+            kind: AppletKind::Direct(crate::sysutils::clear_main),
+        });
+        applets.push(Applet {
+            name: "find",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Utils,
+            kind: AppletKind::Direct(crate::find::find_main),
+        });
+        applets.push(Applet {
+            name: "free",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Utils,
+            kind: AppletKind::Direct(crate::sysutils::free_main),
+        });
+        applets.push(Applet {
+            name: "ps",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Utils,
+            kind: AppletKind::Direct(crate::sysutils::ps_main),
+        });
+        applets.push(Applet {
+            name: "su",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Utils,
+            kind: AppletKind::Direct(crate::sysutils::su_main),
+        });
+        applets.push(Applet {
+            name: "which",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Utils,
+            kind: AppletKind::Direct(crate::sysutils::which_main),
+        });
+        applets.push(Applet {
+            name: "xargs",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Utils,
+            kind: AppletKind::Direct(crate::find::xargs_main),
         });
     }
 

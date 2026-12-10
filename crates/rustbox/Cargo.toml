@@ -11,11 +11,13 @@ name = "rustbox"
 path = "src/main.rs"
 
 [features]
-default = ["coreutils", "shell", "init", "apt", "text"]
+default = ["coreutils", "shell", "init", "apt", "text", "archive", "utils"]
 shell = ["dep:brush-shell"]
 init = ["dep:rustbox-init"]
 apt = ["dep:rustbox-apt"]
 text = ["dep:regex"]
+archive = ["dep:tar", "dep:flate2", "dep:lzma-rs", "dep:ruzstd"]
+utils = []
 coreutils = ["coreutils-common", "coreutils-tier1", "coreutils-unix"]
 
 coreutils-common = [
@@ -135,6 +137,10 @@ coreutils-unix = [
 [dependencies]
 libc = "0.2"
 regex = { version = "1", optional = true }
+tar = { version = "0.4", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+lzma-rs = { version = "0.3", optional = true }
+ruzstd = { version = "0.9", optional = true }
 rustbox-init = { path = "../rustbox-init", optional = true }
 rustbox-apt = { path = "../rustbox-apt", optional = true }
 brush-shell = { version = "0.5.0", optional = true }

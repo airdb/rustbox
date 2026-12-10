@@ -353,4 +353,28 @@ mod tests {
         assert!(defaults.iter().any(|e| e.action == Action::Shutdown));
         assert!(defaults.iter().any(|e| e.action == Action::Restart));
     }
+
+    #[test]
+    fn fuzz_inittab_and_command_parsers_never_panic() {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let alphabet = b"abcxyz0123456789:/-_ \t\r\n#'\"\\|&;<>()";
+        for _ in 0..500 {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let len = (state.wrapping_mul(0x2545_F491_4F6C_DD1D) as usize) % 200;
+            let mut s = String::with_capacity(len);
+            for _ in 0..len {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                let idx = (state.wrapping_mul(0x2545_F491_4F6C_DD1D) as usize) % alphabet.len();
+                s.push(alphabet[idx] as char);
+            }
+            for entry in parse_inittab(&s) {
+                let _ = parse_command(&entry.command, "/bin/sh");
+            }
+            let _ = parse_command(&s, "/bin/sh");
+        }
+    }
 }

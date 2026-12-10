@@ -50,6 +50,7 @@ pub fn run_apt(args: Vec<OsString>, prog: &str) -> i32 {
             "--no-scripts" => config.no_scripts = true,
             "--reinstall" => config.reinstall = true,
             "--with-essential" => config.with_essential = true,
+            "--allow-unauthenticated" => config.allow_unauthenticated = true,
             "--min" => bootstrap_opts.min = true,
             "--basic" => bootstrap_opts.basic = true,
             "--network" => bootstrap_opts.network = true,

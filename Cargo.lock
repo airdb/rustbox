@@ -2774,10 +2774,14 @@ name = "rustbox"
 version = "0.1.0"
 dependencies = [
  "brush-shell",
+ "flate2",
  "libc",
+ "lzma-rs",
  "regex",
  "rustbox-apt",
  "rustbox-init",
+ "ruzstd",
+ "tar",
  "uu_arch",
  "uu_b2sum",
  "uu_base32",
@@ -2891,6 +2895,7 @@ dependencies = [
  "flate2",
  "hex",
  "lzma-rs",
+ "ring",
  "ruzstd",
  "sha2",
  "tar",

@@ -78,6 +78,19 @@ fn list_and_version_include_all_subsystems() {
     assert!(names.contains(&"fgrep"));
     assert!(names.contains(&"sed"));
 
+    // Native archive & system utilities
+    assert!(names.contains(&"tar"));
+    assert!(names.contains(&"gzip"));
+    assert!(names.contains(&"gunzip"));
+    assert!(names.contains(&"zcat"));
+    assert!(names.contains(&"find"));
+    assert!(names.contains(&"xargs"));
+    assert!(names.contains(&"ps"));
+    assert!(names.contains(&"free"));
+    assert!(names.contains(&"which"));
+    assert!(names.contains(&"clear"));
+    assert!(names.contains(&"su"));
+
     let full = Command::new(rustbox_bin())
         .arg("--list-full")
         .output()
@@ -386,6 +399,90 @@ fn init_sighup_reloads_inittab_and_poweroff_shuts_down() {
 
     let status = child.wait().expect("wait for init");
     assert!(status.success());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn archive_find_xargs_and_sysutils_work_end_to_end() {
+    let tmp = unique_temp_dir("p1-applets");
+    let src = tmp.join("tree");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(src.join("a.txt"), "alpha\n").unwrap();
+    fs::write(src.join("sub/b.txt"), "beta\n").unwrap();
+
+    // 1. tar + gzip/zcat roundtrip via brush with empty PATH
+    let tgz = tmp.join("bundle.tar.gz");
+    let out_dir = tmp.join("extracted");
+    let script = format!(
+        "tar -czf '{tgz}' -C '{src}' . && \
+         tar -tzf '{tgz}' | grep -q 'b.txt' && \
+         tar -xzf '{tgz}' -C '{out_dir}' && \
+         printf 'hello-zcat\\n' | gzip | zcat",
+        tgz = tgz.display(),
+        src = src.display(),
+        out_dir = out_dir.display(),
+    );
+    let out = Command::new(rustbox_bin())
+        .env("PATH", "")
+        .args(["sh", "-euc", &script])
+        .output()
+        .expect("run tar/gzip/zcat script");
+    assert!(
+        out.status.success(),
+        "tar/gzip/zcat failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello-zcat\n");
+    assert_eq!(
+        fs::read_to_string(out_dir.join("sub/b.txt")).unwrap(),
+        "beta\n"
+    );
+
+    // 2. find -print0 | xargs -0 inside brush
+    let find_out = Command::new(rustbox_bin())
+        .args([
+            "sh",
+            "-euc",
+            &format!(
+                "find '{}' -type f -name '*.txt' -print0 | xargs -0 cat | sort",
+                src.display()
+            ),
+        ])
+        .output()
+        .expect("run find | xargs");
+    assert!(
+        find_out.status.success(),
+        "find|xargs failed: {}",
+        String::from_utf8_lossy(&find_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&find_out.stdout), "alpha\nbeta\n");
+
+    // 3. clear outputs ANSI escape sequence
+    let clear_out = Command::new(rustbox_bin())
+        .arg("clear")
+        .output()
+        .expect("run rustbox clear");
+    assert!(clear_out.status.success());
+    assert_eq!(clear_out.stdout, b"\x1b[H\x1b[2J\x1b[3J");
+
+    // 4. which locates rustbox binary in custom PATH
+    let bin_dir = rustbox_bin().parent().unwrap().to_path_buf();
+    let which_out = Command::new(rustbox_bin())
+        .env("PATH", &bin_dir)
+        .args(["which", "rustbox"])
+        .output()
+        .expect("run rustbox which");
+    assert!(which_out.status.success());
+    assert!(String::from_utf8_lossy(&which_out.stdout).contains("rustbox"));
+
+    // 5. su --help succeeds
+    let su_out = Command::new(rustbox_bin())
+        .args(["su", "--help"])
+        .output()
+        .expect("run rustbox su --help");
+    assert!(su_out.status.success());
+    assert!(String::from_utf8_lossy(&su_out.stdout).contains("Usage: su"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

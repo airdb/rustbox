@@ -2,7 +2,7 @@
 
 > **安全 · 稳定 · 可定制** —— 面向 **AI Agent / 云端代码沙箱** 与 **极简云原生基础镜像** 的纯 Rust 单二进制用户态底座。
 
-**RustBox** 将 **单静态二进制（`FROM scratch`）**、**Rust 内存安全用户态（128 个常用工具 + Bash + PID 1 `init` + 无 systemd 依赖的 `systemctl`）** 与 **原生 Debian APT 生态（按需装包）** 融合为一体：
+**RustBox** 将 **单静态二进制（`FROM scratch`）**、**Rust 内存安全用户态（139 个常用工具 + Bash + PID 1 `init` + 无 systemd 依赖的 `systemctl`）** 与 **原生 Debian APT 生态（按需装包）** 融合为一体：
 
 - **默认极简**：零外部操作系统依赖，单文件启动，攻击面极小，冷启动快。
 - **按需扩展**：内置纯 Rust `apt` / `dpkg` 与 `command-not-found`，在容器/沙箱内遇到缺失工具（`jq`、`git`、`curl`、`python3`、`nginx` 等）可直接从标准 Debian 源按需安装。
@@ -17,7 +17,7 @@
 | --- | --- | --- | --- | --- |
 | **用户态实现** | 纯 Rust 静态单二进制（内存安全） | C / musl | C / glibc（数百零散文件） | 无 Shell / 无工具 |
 | **默认体积与形态** | 单文件 + 软链接，按 feature 自由裁剪 | 极小 | 较重 | 极小 |
-| **Shell 与核心工具** | 128 个 applets（`uutils` + `brush` bash + `grep`/`sed`） | BusyBox ash + 精简命令 | GNU Coreutils + dash/bash | 无 |
+| **Shell 与核心工具** | 139 个 applets（`uutils` + `brush` bash + `grep`/`sed` + `tar`/`gzip`/`find`/`xargs`/`ps`/`free`/`su`） | BusyBox ash + 精简命令 | GNU Coreutils + dash/bash | 无 |
 | **软件包生态** | 直接兼容标准 **Debian `.deb` / APT 源**（按需安装） | Alpine `apk` | Debian `apt` | 无 |
 | **非特权容器 `systemctl`** | **原生支持**（直接解析 `.service` 单元，含状态树与日志） | 不支持 | 报 `not booted with systemd` | 不支持 |
 | **适用场景** | **AI Agent 沙箱、云端代码执行、Debug 容器、MicroVM** | 通用轻量容器 | 传统 Debian 应用 | 纯静态生产运行 |
@@ -33,13 +33,15 @@
 
 ---
 
-## 核心组成（默认 128 个 Applets）
+## 核心组成（默认 139 个 Applets）
 
 | 子系统 | 来源 / Crate | 提供能力 |
 | --- | --- | --- |
 | **Coreutils** | [`uutils/coreutils`](https://github.com/uutils/coreutils) (`0.13.0`) | 103 个常用及 Unix 核心工具（`ls`、`cat`、`cp`、`chmod`、`chroot`、`sha256sum`、`stat`、`stty`、`[` 等），含容器感知双行 `uptime` |
 | **Shell** | [`reubeno/brush`](https://github.com/reubeno/brush) (`0.5.0`) | `sh`、`ash`、`bash`、`brush` —— 全部内建 applet 注册至 `brush_shell::bundled`，即使 `PATH=""` 也能直接运行 |
 | **Text Utils** | `crates/rustbox/src/{grep,sed}.rs` | 原生纯 Rust `grep`、`egrep`、`fgrep`、`sed`（基于 `regex`，支持 BRE/ERE、`-i` 原地编辑等） |
+| **Archive Utils** | `crates/rustbox/src/archive.rs` | 原生纯 Rust `tar`、`gzip`、`gunzip`、`zcat`（复用现有 `tar`/`flate2`/`lzma-rs`/`ruzstd`，支持自动魔数解压 `.gz`/`.xz`/`.zst`） |
+| **System & Search** | `crates/rustbox/src/{find,sysutils}.rs` | 原生纯 Rust `find`、`xargs`、`ps`、`free`、`which`、`clear` 与免 PAM `su` |
 | **Init & Service** | `crates/rustbox-init`（原生） | BusyBox 兼容 PID 1 `init`、`linuxrc`、`halt`、`poweroff`、`reboot`，以及无 systemd 依赖的容器版 `systemctl` |
 | **APT / dpkg** | `crates/rustbox-apt`（原生纯 Rust） | `apt`、`apt-get`、`dpkg`、`dpkg-maintscript-helper`、`dpkg-realpath`、`dpkg-statoverride`、`update-alternatives`、`invoke-rc.d`、`update-rc.d`、`deb-systemd-helper`、`deb-systemd-invoke` |
 
@@ -188,7 +190,7 @@ make musl-aarch64  # 交叉编译静态 Linux aarch64-unknown-linux-musl 二进�
 ### 按需裁剪（Cargo Feature Flags）
 
 ```bash
-# 默认完整版（coreutils + shell + init + apt + text，共 128 个 applets）
+# 默认完整版（coreutils + shell + init + apt + text + archive + utils，共 139 个 applets）
 cargo build --release
 
 # 极简 init + shell（适合最小化 initramfs / 专用脚本镜像）
@@ -207,6 +209,8 @@ cargo build --release --no-default-features --features init,apt
 - `init`（`rustbox-init`：`init` / `linuxrc` / `halt` / `poweroff` / `reboot` / `systemctl`）
 - `apt`（`rustbox-apt`：`apt` / `apt-get` / `dpkg` 及全套 Debian 维护脚本辅助工具）
 - `text`（纯 Rust `grep` / `egrep` / `fgrep` / `sed`）
+- `archive`（纯 Rust `tar` / `gzip` / `gunzip` / `zcat`）
+- `utils`（纯 Rust `find` / `xargs` / `ps` / `free` / `which` / `clear` / 免 PAM `su`）
 
 ---
 

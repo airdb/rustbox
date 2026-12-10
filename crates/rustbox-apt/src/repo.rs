@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::config::AptConfig;
 use crate::db::{DpkgDb, parse_provides};
 use crate::deb822::{Stanza, compare_versions, parse_stanzas, strip_pgp_clearsign};
+use crate::pgp;
 use crate::resolver::{
     BOOTSTRAP_BASIC_PACKAGES, BOOTSTRAP_EXCLUDED_PACKAGES, BOOTSTRAP_MIN_PACKAGES,
     BOOTSTRAP_NETWORK_PACKAGES, BootstrapOptions, parse_depends,
@@ -160,15 +161,67 @@ fn update_dist_source(
 ) -> io::Result<usize> {
     let dist_base = format!("{}/dists/{}", source.uri, source.suite);
 
-    // Try `InRelease` first, fall back to `Release`.
+    // Load trusted OpenPGP keyring (if present or explicitly required via `[signed-by=...]` / `RUSTBOX_APT_REQUIRE_PGP=1`).
+    let verify_keys = if config.allow_unauthenticated || source.trusted {
+        None
+    } else {
+        let (keys, required) = pgp::load_keyring_for_source(config, source)
+            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.0))?;
+        if required && keys.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "PGP verification required for '{dist_base}' but no trusted keys were found in /etc/apt/trusted.gpg.d or /usr/share/keyrings"
+                ),
+            ));
+        }
+        if keys.is_empty() { None } else { Some(keys) }
+    };
+
+    // Try `InRelease` first, fall back to `Release` (+ `Release.gpg` when verifying).
     let release_text = match http_get_bytes(agent, &format!("{dist_base}/InRelease")) {
         Ok(bytes) => {
+            if let Some(ref keys) = verify_keys {
+                let verified = pgp::verify_inrelease(&bytes, keys).map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("PGP signature verification failed for '{dist_base}/InRelease': {e}"),
+                    )
+                })?;
+                if config.verbose {
+                    println!(
+                        "Verified: {dist_base}/InRelease (OpenPGP key {})",
+                        verified.key_id_hex()
+                    );
+                }
+            }
             println!("Get: {dist_base}/InRelease");
             strip_pgp_clearsign(&String::from_utf8_lossy(&bytes))
         }
         Err(_) => {
             let rel_url = format!("{dist_base}/Release");
             let bytes = http_get_bytes(agent, &rel_url)?;
+            if let Some(ref keys) = verify_keys {
+                let sig_url = format!("{dist_base}/Release.gpg");
+                let sig_bytes = http_get_bytes(agent, &sig_url).map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("cannot fetch detached PGP signature '{sig_url}': {e}"),
+                    )
+                })?;
+                let verified = pgp::verify_detached_release(&bytes, &sig_bytes, keys).map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("PGP signature verification failed for '{rel_url}': {e}"),
+                    )
+                })?;
+                if config.verbose {
+                    println!(
+                        "Verified: {rel_url} (OpenPGP key {})",
+                        verified.key_id_hex()
+                    );
+                }
+            }
             println!("Get: {rel_url}");
             String::from_utf8_lossy(&bytes).into_owned()
         }

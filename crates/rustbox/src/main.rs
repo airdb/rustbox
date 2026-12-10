@@ -6,15 +6,21 @@
 //! - `rustbox-init` (BusyBox-compatible PID 1 `init`, `linuxrc`, `halt`, `poweroff`, `reboot`)
 
 mod applets;
+#[cfg(feature = "archive")]
+mod archive;
 #[cfg(any(
     feature = "coreutils-common",
     feature = "coreutils-tier1",
     feature = "coreutils-unix"
 ))]
 mod coreutils;
+#[cfg(feature = "utils")]
+mod find;
 mod installer;
 #[cfg(feature = "shell")]
 mod shell;
+#[cfg(feature = "utils")]
+mod sysutils;
 #[cfg(feature = "text")]
 mod grep;
 #[cfg(feature = "text")]

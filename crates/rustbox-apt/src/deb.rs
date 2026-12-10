@@ -381,6 +381,7 @@ fn extract_data_stream<R: Read>(
 fn extract_data_tar_reader<R: Read>(config: &AptConfig, reader: R) -> io::Result<Vec<String>> {
     let mut tar = TarArchive::new(reader);
     let mut installed_files = Vec::new();
+    let canon_root = fs::canonicalize(&config.root_dir).unwrap_or_else(|_| config.root_dir.clone());
 
     for entry_res in tar.entries()? {
         let mut entry = entry_res?;
@@ -397,6 +398,11 @@ fn extract_data_tar_reader<R: Read>(config: &AptConfig, reader: R) -> io::Result
         }
 
         let dst = config.root_dir.join(&rel_path);
+        // Defend against tar symlink-slip escapes (e.g. symlink `a -> /outside` followed by `a/file`).
+        if !parent_stays_within_root(&canon_root, &dst) {
+            eprintln!("rustbox-apt: skipping path escaping root via symlink: {rel_str}");
+            continue;
+        }
         let entry_type = entry.header().entry_type();
         let mode = entry.header().mode().unwrap_or(0o644);
 
@@ -472,6 +478,18 @@ fn extract_data_tar_reader<R: Read>(config: &AptConfig, reader: R) -> io::Result
     }
 
     Ok(installed_files)
+}
+
+/// Check that the deepest existing ancestor of `dst` canonicalizes inside `canon_root`.
+fn parent_stays_within_root(canon_root: &Path, dst: &Path) -> bool {
+    let mut cur = dst.parent();
+    while let Some(dir) = cur {
+        if let Ok(canon_dir) = fs::canonicalize(dir) {
+            return canon_dir.starts_with(canon_root);
+        }
+        cur = dir.parent();
+    }
+    true
 }
 
 fn refresh_ldconfig() {

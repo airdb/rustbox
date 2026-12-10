@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::AptConfig;
 use crate::deb822::parse_stanzas;
@@ -10,7 +10,7 @@ use crate::deb822::parse_stanzas;
 /// A single configured `deb` repository entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceEntry {
-    /// Base repository URL (without trailing slash), e.g. `http://deb.debian.org/debian`.
+    /// Base repository URL (without trailing slash), e.g. `https://deb.debian.org/debian`.
     pub uri: String,
     /// Distribution suite (e.g. `bookworm`, `noble`, or `./` for flat repos).
     pub suite: String,
@@ -18,6 +18,10 @@ pub struct SourceEntry {
     pub components: Vec<String>,
     /// Optional architecture restriction from `[arch=...]`.
     pub arches: Vec<String>,
+    /// Optional explicit keyring file paths from `[signed-by=...]` / `Signed-By:`.
+    pub signed_by: Vec<PathBuf>,
+    /// Whether `[trusted=yes]` / `Trusted: yes` disables PGP verification for this repo.
+    pub trusted: bool,
 }
 
 impl SourceEntry {
@@ -91,14 +95,14 @@ pub fn parse_one_line_sources(content: &str) -> Vec<SourceEntry> {
         };
 
         let rest = rest.trim_start();
-        let (arches, after_opts) = if let Some(after_open) = rest.strip_prefix('[') {
-            if let Some((opts, tail)) = after_open.split_once(']') {
-                (parse_bracket_arches(opts), tail.trim_start())
+        let (opts, after_opts) = if let Some(after_open) = rest.strip_prefix('[') {
+            if let Some((opts_str, tail)) = after_open.split_once(']') {
+                (parse_bracket_opts(opts_str), tail.trim_start())
             } else {
                 continue;
             }
         } else {
-            (Vec::new(), rest)
+            (BracketOpts::default(), rest)
         };
 
         let tokens: Vec<&str> = after_opts.split_whitespace().collect();
@@ -114,7 +118,9 @@ pub fn parse_one_line_sources(content: &str) -> Vec<SourceEntry> {
             uri,
             suite,
             components,
-            arches,
+            arches: opts.arches,
+            signed_by: opts.signed_by,
+            trusted: opts.trusted,
         });
     }
 
@@ -152,6 +158,19 @@ pub fn parse_deb822_sources(content: &str) -> Vec<SourceEntry> {
             .get("Architectures")
             .map(|v| v.split_whitespace().map(str::to_string).collect())
             .unwrap_or_default();
+        let signed_by: Vec<PathBuf> = stanza
+            .get("Signed-By")
+            .filter(|v| !v.contains("-----BEGIN PGP"))
+            .map(|v| {
+                v.split(|c: char| c.is_ascii_whitespace() || c == ',')
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let trusted = stanza
+            .get("Trusted")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("yes"));
 
         for uri in &uris {
             for suite in &suites {
@@ -160,6 +179,8 @@ pub fn parse_deb822_sources(content: &str) -> Vec<SourceEntry> {
                     suite: (*suite).to_string(),
                     components: components.clone(),
                     arches: arches.clone(),
+                    signed_by: signed_by.clone(),
+                    trusted,
                 });
             }
         }
@@ -168,14 +189,29 @@ pub fn parse_deb822_sources(content: &str) -> Vec<SourceEntry> {
     entries
 }
 
-fn parse_bracket_arches(opts: &str) -> Vec<String> {
-    let mut arches = Vec::new();
+#[derive(Default)]
+struct BracketOpts {
+    arches: Vec<String>,
+    signed_by: Vec<PathBuf>,
+    trusted: bool,
+}
+
+fn parse_bracket_opts(opts: &str) -> BracketOpts {
+    let mut parsed = BracketOpts::default();
     for tok in opts.split_whitespace() {
         if let Some(val) = tok.strip_prefix("arch=") {
-            arches.extend(val.split(',').filter(|s| !s.is_empty()).map(str::to_string));
+            parsed
+                .arches
+                .extend(val.split(',').filter(|s| !s.is_empty()).map(str::to_string));
+        } else if let Some(val) = tok.strip_prefix("signed-by=") {
+            parsed
+                .signed_by
+                .extend(val.split(',').filter(|s| !s.is_empty()).map(PathBuf::from));
+        } else if let Some(val) = tok.strip_prefix("trusted=") {
+            parsed.trusted = val.eq_ignore_ascii_case("yes");
         }
     }
-    arches
+    parsed
 }
 
 /// Sanitize a URL/component string into a safe filename under `/var/lib/apt/lists/`.
@@ -238,6 +274,8 @@ mod tests {
         assert_eq!(list[0].suite, "bookworm");
         assert_eq!(list[0].components, vec!["main", "contrib"]);
         assert_eq!(list[1].arches, vec!["amd64", "arm64"]);
+        assert_eq!(list[1].signed_by, vec![PathBuf::from("/etc/apt/key.gpg")]);
+        assert!(!list[1].trusted);
         assert!(list[2].is_flat());
 
         let deb822 = "\

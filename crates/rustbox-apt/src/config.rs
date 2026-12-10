@@ -22,6 +22,8 @@ pub struct AptConfig {
     pub reinstall: bool,
     /// Automatically include minimal Debian Essential runtime tools during `apt install`.
     pub with_essential: bool,
+    /// Bypass OpenPGP `InRelease`/`Release.gpg` signature verification (`--allow-unauthenticated`).
+    pub allow_unauthenticated: bool,
     /// Verbose progress logging.
     pub verbose: bool,
 }
@@ -38,6 +40,10 @@ impl Default for AptConfig {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| detect_debian_arch().to_string());
 
+        let allow_unauthenticated = std::env::var("RUSTBOX_APT_ALLOW_UNAUTHENTICATED")
+            .ok()
+            .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes"));
+
         Self {
             root_dir,
             arch,
@@ -46,6 +52,7 @@ impl Default for AptConfig {
             no_scripts: false,
             reinstall: false,
             with_essential: false,
+            allow_unauthenticated,
             verbose: false,
         }
     }

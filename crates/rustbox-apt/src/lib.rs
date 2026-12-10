@@ -7,6 +7,7 @@ pub mod db;
 pub mod deb;
 pub mod deb822;
 pub mod maintscript;
+pub mod pgp;
 pub mod repo;
 pub mod resolver;
 pub mod sources;
