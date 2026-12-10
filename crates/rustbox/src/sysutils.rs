@@ -649,6 +649,11 @@ fn decode_proc_cmdline(raw: &[u8]) -> String {
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect();
+    // Normalize RustBox's internal brush bundled fast-path (`<exe> --invoke-bundled <applet> [args...]`)
+    // so `ps` displays the clean command (`ps aux`, `sleep 30`, etc.).
+    if parts.len() >= 3 && parts[1] == "--invoke-bundled" {
+        return parts[2..].join(" ");
+    }
     parts.join(" ")
 }
 
@@ -960,7 +965,18 @@ SwapFree:       100000 kB
 
         let status = "Name:\tnginx\nUid:\t33\t33\t33\t33\n";
         assert_eq!(parse_status_uid(status), Some(33));
-        assert_eq!(decode_proc_cmdline(b"/usr/sbin/nginx\0-g\0daemon off;\0"), "/usr/sbin/nginx -g daemon off;");
+        assert_eq!(
+            decode_proc_cmdline(b"/usr/sbin/nginx\0-g\0daemon off;\0"),
+            "/usr/sbin/nginx -g daemon off;"
+        );
+        assert_eq!(
+            decode_proc_cmdline(b"ps\0--invoke-bundled\0ps\0aux\0"),
+            "ps aux"
+        );
+        assert_eq!(
+            decode_proc_cmdline(b"/bin/rustbox\0--invoke-bundled\0sleep\x0030\0"),
+            "sleep 30"
+        );
     }
 
     #[test]
