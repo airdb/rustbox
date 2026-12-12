@@ -4,6 +4,14 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 [ -d /usr/local/go/bin ] && export PATH="/usr/local/go/bin:$PATH"
 export PAGER="${PAGER:-more}"
 
+# Ensure root login shells land in /root with HOME=/root
+if [ "${USER:-root}" = "root" ] && [ -d /root ]; then
+    [ -z "${HOME:-}" ] || [ "${HOME}" = "/" ] && export HOME="/root"
+    case "$-" in
+        *i*) [ "$(pwd)" = "/" ] && cd /root 2>/dev/null || true ;;
+    esac
+fi
+
 # Interactive shell prompt, /etc/motd banner, and auto-install on command not found.
 case "$-" in
     *i*)

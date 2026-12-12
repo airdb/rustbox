@@ -98,6 +98,8 @@ fn list_and_version_include_all_subsystems() {
     assert!(full.status.success());
     let full_list = String::from_utf8_lossy(&full.stdout);
     assert!(full_list.lines().any(|l| l == "sbin/init"));
+    assert!(full_list.lines().any(|l| l == "bin/mount"));
+    assert!(full_list.lines().any(|l| l == "bin/umount"));
     assert!(full_list.lines().any(|l| l == "bin/sh"));
     assert!(full_list.lines().any(|l| l == "bin/ls"));
     assert!(full_list.lines().any(|l| l == "bin/grep"));

@@ -382,7 +382,12 @@ fn setup_environment(config: &InitConfig, is_pid1: bool) {
     // SAFETY: `init` is strictly single-threaded, so mutating env vars here is race-free.
     unsafe {
         if is_pid1 || std::env::var_os("HOME").is_none() {
-            std::env::set_var("HOME", "/");
+            let home = if std::path::Path::new("/root").is_dir() {
+                "/root"
+            } else {
+                "/"
+            };
+            std::env::set_var("HOME", home);
         }
         if is_pid1 || std::env::var_os("PATH").is_none() {
             std::env::set_var("PATH", DEFAULT_PATH);

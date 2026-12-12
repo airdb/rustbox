@@ -1,3 +1,4 @@
 /target
 /_install
+/dist
 /*.cpio.gz

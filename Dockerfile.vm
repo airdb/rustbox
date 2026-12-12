@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1
+
+# ==============================================================================
+# Stage 1: Build static musl RustBox binary (native for linux/arm64 & linux/amd64)
+# ==============================================================================
+FROM rust:1-alpine AS rustbox-builder
+
+ARG FEATURES=""
+ARG NO_DEFAULT_FEATURES="0"
+ARG RUSTBOX_GIT_SHA=""
+ARG RUSTBOX_BUILD_TIME=""
+
+RUN apk add --no-cache build-base ca-certificates
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+
+# Passing `--target "${HOST_TRIPLE}"` ensures `RUSTFLAGS` only applies to the target binary
+# and NOT to host proc-macro crates (which must remain dynamically linked `.so` libraries).
+RUN set -eux; \
+    HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"; \
+    EXTRA_FLAGS=""; \
+    if [ "${NO_DEFAULT_FEATURES}" = "1" ]; then \
+        EXTRA_FLAGS="${EXTRA_FLAGS} --no-default-features"; \
+    fi; \
+    if [ -n "${FEATURES}" ]; then \
+        EXTRA_FLAGS="${EXTRA_FLAGS} --features ${FEATURES}"; \
+    fi; \
+    RUSTBOX_GIT_SHA="${RUSTBOX_GIT_SHA}" \
+    RUSTBOX_BUILD_TIME="${RUSTBOX_BUILD_TIME}" \
+    RUSTFLAGS="-C target-feature=+crt-static" \
+        cargo build --release --locked --target "${HOST_TRIPLE}" -p rustbox ${EXTRA_FLAGS}; \
+    cp "/src/target/${HOST_TRIPLE}/release/rustbox" /src/rustbox-static
+
+# ==============================================================================
+# Stage 2: Package bootable VM disk images (.img, .qcow2, vmlinuz, initramfs, ext4)
+# ==============================================================================
+FROM alpine:3.21 AS vm-builder
+
+ARG TARGETARCH
+ARG ESP_MB="48"
+ARG ROOTFS_MB="128"
+
+RUN apk add --no-cache \
+    linux-virt \
+    grub \
+    grub-efi \
+    e2fsprogs \
+    dosfstools \
+    mtools \
+    sgdisk \
+    qemu-img \
+    cpio \
+    gzip \
+    findutils \
+    kmod \
+    iproute2-minimal \
+    dhcpcd \
+    dropbear \
+    util-linux-misc \
+    blkid \
+    ca-certificates
+
+WORKDIR /src
+COPY --from=rustbox-builder /src/rustbox-static /src/rustbox-static
+COPY examples /src/examples
+COPY scripts/pack-vm-image.sh /src/scripts/pack-vm-image.sh
+
+RUN chmod +x /src/scripts/pack-vm-image.sh && \
+    ESP_MB="${ESP_MB}" ROOTFS_MB="${ROOTFS_MB}" OUT_DIR=/out \
+    /src/scripts/pack-vm-image.sh "${TARGETARCH}"
+
+# ==============================================================================
+# Stage 3: Minimal scratch export stage for `docker buildx build --output`
+# ==============================================================================
+FROM scratch AS export
+
+COPY --from=vm-builder /out /

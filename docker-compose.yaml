@@ -6,6 +6,7 @@
 #   docker compose up rustbox-init              # Boot rustbox-init as real PID 1
 #   docker compose kill -s HUP rustbox-init     # Live-reload /etc/inittab via SIGHUP
 #   docker compose --profile minimal build      # Build trimmed init + shell image
+#   COMPOSE_BAKE=true docker compose build --push rustbox
 #   DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose run --rm rustbox
 #   DOCKER_DEFAULT_PLATFORM=linux/arm64 docker compose run --rm rustbox
 
@@ -21,6 +22,7 @@ services:
       args:
         FEATURES: ${FEATURES:-}
         NO_DEFAULT_FEATURES: ${NO_DEFAULT_FEATURES:-0}
+        RUSTBOX_GIT_SHA: ${RUSTBOX_GIT_SHA:-}
     image: airdb/${IMAGE_NAME:-rustbox}:${IMAGE_TAG:-latest}
     container_name: rustbox-shell
     stdin_open: true
@@ -40,6 +42,7 @@ services:
       args:
         FEATURES: ${FEATURES:-}
         NO_DEFAULT_FEATURES: ${NO_DEFAULT_FEATURES:-0}
+        RUSTBOX_GIT_SHA: ${RUSTBOX_GIT_SHA:-}
     image: airdb/${IMAGE_NAME:-rustbox}:init
     container_name: rustbox-init
     # Explicitly disable Docker's built-in tini so rustbox-init runs as PID 1.
@@ -63,6 +66,7 @@ services:
       args:
         NO_DEFAULT_FEATURES: "1"
         FEATURES: "init,shell"
+        RUSTBOX_GIT_SHA: ${RUSTBOX_GIT_SHA:-}
     image: airdb/${IMAGE_NAME:-rustbox}:minimal
     container_name: rustbox-minimal
     stdin_open: true

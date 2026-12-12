@@ -855,12 +855,22 @@ mod tests {
 
     #[test]
     fn init_system_helper_shims_return_expected_codes() {
+        // Use a synthetic service name so the test never invokes a real host /etc/init.d/* script on Ubuntu CI runners.
         assert_eq!(
-            run_invoke_rc_d(os_args(&["invoke-rc.d", "--quiet", "procps", "start"])),
+            run_invoke_rc_d(os_args(&[
+                "invoke-rc.d",
+                "--quiet",
+                "rustbox-nonexistent-test-svc",
+                "start"
+            ])),
             0
         );
         assert_eq!(
-            run_update_rc_d(os_args(&["update-rc.d", "procps", "defaults"])),
+            run_update_rc_d(os_args(&[
+                "update-rc.d",
+                "rustbox-nonexistent-test-svc",
+                "defaults"
+            ])),
             0
         );
         assert_eq!(

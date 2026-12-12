@@ -1,8 +1,9 @@
 //! `rustbox-init`: BusyBox-compatible PID 1 `init`, `linuxrc`, `halt`, `poweroff`, `reboot`,
-//! plus container-friendly `systemctl` applet.
+//! `mount`, `umount`, plus container-friendly `systemctl` applet.
 
 pub mod init;
 pub mod inittab;
+pub mod mount;
 pub mod power;
 mod process;
 pub mod service;
@@ -40,4 +41,14 @@ pub fn reboot_main(args: Vec<OsString>) -> i32 {
 /// Entry point for the container-friendly `systemctl` applet.
 pub fn systemctl_main(args: Vec<OsString>) -> i32 {
     service::systemctl_main(args)
+}
+
+/// Entry point for the `mount` applet.
+pub fn mount_main(args: Vec<OsString>) -> i32 {
+    mount::mount_main(args)
+}
+
+/// Entry point for the `umount` applet.
+pub fn umount_main(args: Vec<OsString>) -> i32 {
+    mount::umount_main(args)
 }

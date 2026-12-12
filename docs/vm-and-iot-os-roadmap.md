@@ -175,11 +175,11 @@ qemu-system-aarch64 \
 ## 6. 分阶段实施清单（Roadmap）
 
 ### Phase 1：可启动 VM / OS 最小闭环（MVP）
-- [ ] 在 `crates/rustbox-init` 中新增纯 Rust 原生 `mount` 与 `umount` applet（Linux 使用 `libc::mount` / `libc::umount2`，支持 `-t`、`-o remount,rw`、`-a`、`-r`；非 Linux 平台安全编译无警告）
-- [ ] 新增 `examples/inittab.os`、`examples/rcS.os`、`examples/fstab.os`
-- [ ] 新增 `Dockerfile.vm` 与 `scripts/build-vm-image.sh`，在 Docker 容器内集成内核提取、最小网络/SSH 工具（`iproute2`、`udhcpc`/`dhcpcd`、`dropbear`）、GPT/UEFI 引导与 `ext4` / `qcow2` 打包
-- [ ] 在 `Makefile` 中新增 `make vm-image`（支持 `ARCH=arm64|amd64`）与 `make vm-run`（QEMU 启动）
-- [ ] 在 GitHub Actions 中新增 QEMU 无头启动冒烟测试（验证内核启动 -> `rustbox-init` PID 1 -> 登录提示符 -> `poweroff` 正常关机）
+- [x] 在 `crates/rustbox-init` 中新增纯 Rust 原生 `mount` 与 `umount` applet（Linux 使用 `libc::mount` / `libc::umount2`，支持 `-t`、`-o remount,rw`、`-a`、`-r`；非 Linux 平台安全编译无警告）
+- [x] 新增 `examples/inittab.os`、`examples/rcS.os`、`examples/fstab.os`
+- [x] 新增 `Dockerfile.vm` 与 `scripts/build-vm-image.sh`，在 Docker 容器内集成内核提取、最小网络/SSH 工具（`iproute2`、`udhcpc`/`dhcpcd`、`dropbear`）、GPT/UEFI 引导与 `ext4` / `qcow2` 打包
+- [x] 在 `Makefile` 中新增 `make vm-image`（支持 `ARCH=arm64|amd64`）与 `make vm-run`（QEMU 启动）
+- [x] 在 GitHub Actions 中新增 QEMU 无头启动冒烟测试（验证内核启动 -> `rustbox-init` PID 1 -> 登录提示符 -> `poweroff` 正常关机）
 
 ### Phase 2：云主机与 OrbStack 开发体验增强
 - [ ] 支持 `make orb-image` 生成兼容 `orb import -n rustbox` 的 `.tar.zst` 归档包

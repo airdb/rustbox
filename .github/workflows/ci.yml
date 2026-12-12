@@ -102,3 +102,27 @@ jobs:
             systemctl status nginx
             systemctl stop nginx
           '
+
+  vm-qemu-smoke:
+    name: QEMU Boot Smoke Test (amd64 UEFI + Direct)
+    needs: rust-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Install QEMU and OVMF UEFI firmware
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+
+      - name: Build RustBox OS VM images (amd64)
+        run: make vm-image ARCH=amd64
+
+      - name: Smoke test UEFI full-disk boot (.qcow2)
+        run: VM_BOOT_TIMEOUT=180 make vm-test ARCH=amd64 BOOT_MODE=uefi
+
+      - name: Smoke test direct kernel boot (vmlinuz + initramfs + rootfs.ext4)
+        run: VM_BOOT_TIMEOUT=180 make vm-test ARCH=amd64 BOOT_MODE=direct

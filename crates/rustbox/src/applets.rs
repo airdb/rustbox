@@ -122,6 +122,12 @@ pub fn all_applets() -> Vec<Applet> {
             kind: AppletKind::Direct(rustbox_init::linuxrc_main),
         });
         applets.push(Applet {
+            name: "mount",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Init,
+            kind: AppletKind::Direct(rustbox_init::mount_main),
+        });
+        applets.push(Applet {
             name: "poweroff",
             install_dir: InstallDir::Sbin,
             category: AppletCategory::Init,
@@ -138,6 +144,12 @@ pub fn all_applets() -> Vec<Applet> {
             install_dir: InstallDir::UsrBin,
             category: AppletCategory::Init,
             kind: AppletKind::Direct(rustbox_init::systemctl_main),
+        });
+        applets.push(Applet {
+            name: "umount",
+            install_dir: InstallDir::Bin,
+            category: AppletCategory::Init,
+            kind: AppletKind::Direct(rustbox_init::umount_main),
         });
     }
 

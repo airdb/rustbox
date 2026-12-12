@@ -27,6 +27,14 @@ COMPOSE             ?= $(DOCKER) compose
 IMAGE_NAME          ?= rustbox
 IMAGE_TAG           ?= latest
 DOCKER_TARGET       ?= runtime
+ARCH                ?=
+DIST_DIR            ?= dist
+BOOT_MODE           ?= uefi
+ESP_MB              ?= 48
+ROOTFS_MB           ?= 128
+VM_MEM              ?= 256M
+VM_CPUS             ?= 2
+SSH_PORT            ?= 2222
 
 CARGO_FLAGS := -p rustbox
 ifeq ($(PROFILE),release)
@@ -61,8 +69,9 @@ INSTALL_ROOT := $(if $(DESTDIR),$(DESTDIR)/$(PREFIX),$(PREFIX))
         test check fmt fmt-check clippy \
         list list-full demo-init \
         install rootfs initramfs \
+        vm-image vm-run vm-test vm-clean \
         docker-build docker-build-init docker-run docker-run-init \
-        compose-build compose-up compose-down compose-shell compose-init \
+        compose-build compose-buildx compose-push compose-up compose-down compose-shell compose-init \
         uninstall clean distclean help
 
 all: help
@@ -207,6 +216,27 @@ initramfs: rootfs ## Package rootfs into a bootable gzipped newc cpio archive (I
 	(cd "$(INSTALL_ROOT)" && find . -print0 | cpio -0 -o -H newc 2>/dev/null | gzip -9 > "$$out_abs")
 	@ls -lh "$(INITRAMFS_OUT)"
 
+##@ VM Image
+
+vm-image: ## Build bootable VM disk images (.img, .qcow2, vmlinuz, initramfs, rootfs.ext4) into DIST_DIR
+	DOCKER="$(DOCKER)" ARCH="$(ARCH)" DIST_DIR="$(DIST_DIR)" \
+	ESP_MB="$(ESP_MB)" ROOTFS_MB="$(ROOTFS_MB)" \
+	FEATURES="$(FEATURES)" NO_DEFAULT_FEATURES="$(NO_DEFAULT_FEATURES)" \
+		./scripts/build-vm-image.sh
+
+vm-run: ## Boot built VM image in QEMU (BOOT_MODE=uefi|direct, ARCH=arm64|amd64)
+	ARCH="$(ARCH)" DIST_DIR="$(DIST_DIR)" BOOT_MODE="$(BOOT_MODE)" \
+	VM_MEM="$(VM_MEM)" VM_CPUS="$(VM_CPUS)" SSH_PORT="$(SSH_PORT)" \
+		./scripts/run-vm.sh
+
+vm-test: ## Run headless QEMU boot & clean poweroff smoke test (BOOT_MODE=uefi|direct)
+	ARCH="$(ARCH)" DIST_DIR="$(DIST_DIR)" BOOT_MODE="$(BOOT_MODE)" \
+	VM_MEM="$(VM_MEM)" VM_CPUS="$(VM_CPUS)" SSH_PORT=0 \
+		./scripts/test-vm-boot.sh
+
+vm-clean: ## Remove generated VM image artifacts (DIST_DIR)
+	rm -rf "$(DIST_DIR)"
+
 ##@ Docker
 
 docker-build: ## Build FROM scratch Docker image (IMAGE_NAME:IMAGE_TAG, respects FEATURES/NO_DEFAULT_FEATURES)
@@ -227,7 +257,16 @@ docker-run-init: ## Boot rustbox-init as PID 1 inside a Docker container
 	$(DOCKER) run --rm -it "$(IMAGE_NAME):init"
 
 compose-build: ## Build all default Docker Compose services
-	$(COMPOSE) build
+	RUSTBOX_GIT_SHA="$${RUSTBOX_GIT_SHA:-$$(git rev-parse --short HEAD 2>/dev/null || true)}" \
+		$(COMPOSE) build
+
+compose-buildx: ## Build multi-arch (amd64 + arm64) images via buildx bake (no push)
+	RUSTBOX_GIT_SHA="$${RUSTBOX_GIT_SHA:-$$(git rev-parse --short HEAD 2>/dev/null || true)}" \
+		$(DOCKER) buildx bake -f docker-compose.yaml rustbox rustbox-init
+
+compose-push: ## Build and push multi-arch (amd64 + arm64) images via buildx bake
+	RUSTBOX_GIT_SHA="$${RUSTBOX_GIT_SHA:-$$(git rev-parse --short HEAD 2>/dev/null || true)}" \
+		$(DOCKER) buildx bake -f docker-compose.yaml rustbox rustbox-init --push
 
 compose-up: ## Start rustbox-init as PID 1 via Docker Compose
 	$(COMPOSE) up rustbox-init
@@ -265,6 +304,8 @@ help: ## Display this help message
 	@echo "  LINK_FLAG=$(LINK_FLAG) (-s for symlinks, empty for hardlinks)"
 	@echo "  INITRAMFS_OUT=$(INITRAMFS_OUT)"
 	@echo "  IMAGE_NAME=$(IMAGE_NAME) IMAGE_TAG=$(IMAGE_TAG) DOCKER_TARGET=$(DOCKER_TARGET)"
+	@echo "  ARCH=$(ARCH) (arm64|amd64, auto-detected if empty) DIST_DIR=$(DIST_DIR) BOOT_MODE=$(BOOT_MODE) (uefi|direct)"
+	@echo "  ESP_MB=$(ESP_MB) ROOTFS_MB=$(ROOTFS_MB) VM_MEM=$(VM_MEM) VM_CPUS=$(VM_CPUS) SSH_PORT=$(SSH_PORT)"
 	@echo ""
 	@awk 'BEGIN {FS = ":.*##"} \
 		/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } \
