@@ -174,6 +174,10 @@ cp /src/examples/install-latest-go.sh "${ROOTFS_DIR}/usr/local/bin/install-lates
 chmod 0755 "${ROOTFS_DIR}/usr/local/bin/install-latest-go.sh"
 cp /src/examples/install-latest-mise.sh "${ROOTFS_DIR}/usr/local/bin/install-latest-mise.sh"
 chmod 0755 "${ROOTFS_DIR}/usr/local/bin/install-latest-mise.sh"
+cp /src/examples/rustbox-growroot.sh "${ROOTFS_DIR}/usr/sbin/rustbox-growroot"
+chmod 0755 "${ROOTFS_DIR}/usr/sbin/rustbox-growroot"
+cp /src/examples/rustbox-nocloud.sh "${ROOTFS_DIR}/usr/sbin/rustbox-nocloud"
+chmod 0755 "${ROOTFS_DIR}/usr/sbin/rustbox-nocloud"
 
 printf 'rustbox\n' > "${ROOTFS_DIR}/etc/hostname"
 printf '127.0.0.1\tlocalhost rustbox\n::1\t\tlocalhost rustbox\n' > "${ROOTFS_DIR}/etc/hosts"
@@ -183,15 +187,22 @@ RUSTBOX_VER="$("${ROOTFS_DIR}/bin/rustbox" --version)"
 printf 'NAME="RustBox OSFun/Linux"\nID=rustbox\nVERSION_ID="0.1"\nPRETTY_NAME="RustBox OSFun/Linux 0.1"\nBUILD_ID="%s"\nHOME_URL="https://github.com/airdb/rustbox"\nRUSTBOX_VERSION="%s"\n' \
     "${BUILD_ID}" "${RUSTBOX_VER}" > "${ROOTFS_DIR}/etc/os-release"
 
-# Copy minimal networking, SSH, and module tools + musl libs
-echo "==> Installing minimal network/SSH/kmod utilities into rootfs..."
-for bin in /sbin/ip /sbin/dhcpcd /usr/sbin/dhcpcd /usr/sbin/dropbear /usr/bin/dropbearkey /sbin/modprobe /sbin/insmod /sbin/lsmod; do
+# Copy minimal networking, SSH, kmod, NoCloud, and online root-resize tools + musl libs
+echo "==> Installing minimal network/SSH/kmod/growroot utilities into rootfs..."
+for bin in \
+    /sbin/ip /sbin/dhcpcd /usr/sbin/dhcpcd \
+    /usr/sbin/dropbear /usr/bin/dropbearkey \
+    /sbin/modprobe /sbin/insmod /sbin/lsmod \
+    /sbin/blkid /sbin/sfdisk /usr/sbin/sgdisk \
+    /usr/sbin/resizepart /sbin/resizepart \
+    /sbin/resize2fs /usr/sbin/resize2fs; do
     [ -x "$bin" ] && copy_bin_with_libs "$bin" "${ROOTFS_DIR}"
 done
 
-# Copy dhcpcd config & hook scripts so DHCP configures IP + /etc/resolv.conf
+# Copy dhcpcd config & hook scripts so DHCP configures IPv4/IPv6 + /etc/resolv.conf
 if [ -f /etc/dhcpcd.conf ]; then
     cp /etc/dhcpcd.conf "${ROOTFS_DIR}/etc/dhcpcd.conf"
+    grep -Fq "noipv4ll" "${ROOTFS_DIR}/etc/dhcpcd.conf" || printf '\nnoipv4ll\n' >> "${ROOTFS_DIR}/etc/dhcpcd.conf"
 fi
 for d in /usr/lib/dhcpcd /libexec; do
     if [ -d "$d" ]; then
@@ -200,10 +211,10 @@ for d in /usr/lib/dhcpcd /libexec; do
     fi
 done
 
-# Copy trimmed VM kernel modules into rootfs
+# Copy trimmed VM kernel modules into rootfs (including isofs/sr_mod for NoCloud CD-ROMs)
 copy_kernel_modules "${KVER}" "${ROOTFS_DIR}" \
     virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_net virtio_console \
-    sd_mod ahci nvme e1000 e1000e ext4 vfat nls_cp437 nls_iso8859-1
+    sd_mod sr_mod cdrom ahci nvme e1000 e1000e ext4 vfat isofs nls_cp437 nls_iso8859-1
 
 # 3. Build minimal initramfs (RustBox + kmod + blkid + switch_root + storage/fs modules)
 echo "==> Building minimal initramfs..."

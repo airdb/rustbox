@@ -182,9 +182,9 @@ qemu-system-aarch64 \
 - [x] 在 GitHub Actions 中新增 QEMU 无头启动冒烟测试（验证内核启动 -> `rustbox-init` PID 1 -> 登录提示符 -> `poweroff` 正常关机）
 
 ### Phase 2：云主机与 OrbStack 开发体验增强
-- [ ] 支持 `make orb-image` 生成兼容 `orb import -n rustbox` 的 `.tar.zst` 归档包
-- [ ] 支持极简 `NoCloud` / `cloud-init` 配置读取（从 `/dev/sr0` 或元数据盘注入 SSH 公钥、主机名与静态网络）
-- [ ] 支持首次启动自动扩容根分区（`growpart` / `resize2fs`）
+- [x] 支持 `make orb-image` 生成兼容 `orb import -n rustbox` 的 `.tar.zst` 归档包
+- [x] 支持极简 `NoCloud` / `cloud-init` 配置读取（从 `/dev/sr0` 或元数据盘注入 SSH 公钥、主机名与静态网络）
+- [x] 支持首次启动自动扩容根分区（`growpart` / `resize2fs`）
 
 ### Phase 3：面向真实 IoT / 移动嵌入式设备加固
 - [ ] **防断电根文件系统**：只读 `SquashFS` 根分区 + `OverlayFS` 可写数据分区，异常掉电不损坏系统

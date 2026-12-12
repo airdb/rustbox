@@ -69,7 +69,7 @@ INSTALL_ROOT := $(if $(DESTDIR),$(DESTDIR)/$(PREFIX),$(PREFIX))
         test check fmt fmt-check clippy \
         list list-full demo-init \
         install rootfs initramfs \
-        vm-image vm-run vm-test vm-clean \
+        vm-image orb-image vm-run vm-test vm-clean \
         docker-build docker-build-init docker-run docker-run-init \
         compose-build compose-buildx compose-push compose-up compose-down compose-shell compose-init \
         uninstall clean distclean help
@@ -224,9 +224,15 @@ vm-image: ## Build bootable VM disk images (.img, .qcow2, vmlinuz, initramfs, ro
 	FEATURES="$(FEATURES)" NO_DEFAULT_FEATURES="$(NO_DEFAULT_FEATURES)" \
 		./scripts/build-vm-image.sh
 
-vm-run: ## Boot built VM image in QEMU (BOOT_MODE=uefi|direct, ARCH=arm64|amd64)
+orb-image: ## Build OrbStack Machine rootfs archive (dist/rustbox-orb-<arch>.tar.zst)
+	DOCKER="$(DOCKER)" ARCH="$(ARCH)" DIST_DIR="$(DIST_DIR)" \
+	FEATURES="$(FEATURES)" NO_DEFAULT_FEATURES="$(NO_DEFAULT_FEATURES)" \
+		./scripts/build-orb-image.sh
+
+vm-run: ## Boot built VM image in QEMU (BOOT_MODE=uefi|direct, ARCH=arm64|amd64, optional CLOUD_INIT_IMG)
 	ARCH="$(ARCH)" DIST_DIR="$(DIST_DIR)" BOOT_MODE="$(BOOT_MODE)" \
 	VM_MEM="$(VM_MEM)" VM_CPUS="$(VM_CPUS)" SSH_PORT="$(SSH_PORT)" \
+	CLOUD_INIT_IMG="$(CLOUD_INIT_IMG)" \
 		./scripts/run-vm.sh
 
 vm-test: ## Run headless QEMU boot & clean poweroff smoke test (BOOT_MODE=uefi|direct)

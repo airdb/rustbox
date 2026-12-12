@@ -13,31 +13,32 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 /bin/mount -t tmpfs tmpfs /tmp 2>/dev/null || true
 /bin/mount -o remount,rw / 2>/dev/null || true
 
-# 2. Set hostname
+# 2. Auto-expand root partition & ext4 filesystem on first boot if disk was enlarged
+if [ -x /usr/sbin/rustbox-growroot ]; then
+    /usr/sbin/rustbox-growroot || true
+fi
+
+# 3. Set hostname
 if [ -r /etc/hostname ]; then
     hostname "$(cat /etc/hostname)" 2>/dev/null || hostname rustbox
 else
     hostname rustbox 2>/dev/null || true
 fi
 
-# 3. Load VM network driver on demand (prefer virtio_net; fall back to e1000/e1000e only if no NIC exists)
+# 4. Coldplug PCI / VirtIO drivers on demand via kernel modalias (loads only hardware actually present)
 if command -v modprobe >/dev/null 2>&1; then
-    modprobe virtio_net 2>/dev/null || true
-    has_nic=0
-    for netpath in /sys/class/net/*; do
-        [ -d "$netpath" ] || continue
-        [ "$(basename "$netpath")" = "lo" ] && continue
-        has_nic=1
-        break
+    for m in /sys/bus/pci/devices/*/modalias /sys/bus/virtio/devices/*/modalias; do
+        [ -r "$m" ] && modprobe "$(cat "$m")" 2>/dev/null || true
     done
-    if [ "$has_nic" = "0" ]; then
-        modprobe e1000 2>/dev/null || true
-        modprobe e1000e 2>/dev/null || true
-    fi
 fi
 
-# 4. Bring up loopback and first Ethernet interface via IPv4 DHCP
-if command -v ip >/dev/null 2>&1; then
+# 5. Apply NoCloud / cloud-init metadata (hostname, SSH keys, static network, first-boot runcmd)
+if [ -x /usr/sbin/rustbox-nocloud ]; then
+    /usr/sbin/rustbox-nocloud || true
+fi
+
+# 6. Bring up loopback and Ethernet interfaces via dual-stack IPv4/IPv6 DHCP (unless NoCloud configured static IP)
+if [ ! -f /run/rustbox-net-configured ] && command -v ip >/dev/null 2>&1; then
     ip link set lo up 2>/dev/null || true
     for netpath in /sys/class/net/*; do
         [ -d "$netpath" ] || continue
@@ -47,19 +48,18 @@ if command -v ip >/dev/null 2>&1; then
         if command -v udhcpc >/dev/null 2>&1; then
             udhcpc -i "$iface" -b -q 2>/dev/null || true
         elif command -v dhcpcd >/dev/null 2>&1; then
-            dhcpcd -4 -b -q "$iface" 2>/dev/null || true
+            dhcpcd -A -b -q "$iface" 2>/dev/null || true
         fi
-        break
     done
 fi
 
-# 5. Start lightweight SSH daemon (dropbear) if installed
+# 7. Start lightweight SSH daemon (dropbear) if installed
 if command -v dropbear >/dev/null 2>&1; then
     mkdir -p /etc/dropbear
     dropbear -R -E 2>/dev/null || true
 fi
 
-# 6. Lower kernel console loglevel before spawning interactive shells (errors/panics still print)
+# 8. Lower kernel console loglevel before spawning interactive shells (errors/panics still print)
 [ -w /proc/sys/kernel/printk ] && echo "3 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
 
 echo "RustBox OS boot completed."

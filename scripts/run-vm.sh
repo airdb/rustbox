@@ -10,6 +10,7 @@ VM_MEM="${VM_MEM:-256M}"
 VM_CPUS="${VM_CPUS:-2}"
 SSH_PORT="${SSH_PORT:-2222}"
 UEFI_BIOS="${UEFI_BIOS:-}"
+CLOUD_INIT_IMG="${CLOUD_INIT_IMG:-}"
 QEMU_EXTRA_ARGS="${QEMU_EXTRA_ARGS:-}"
 
 HOST_OS="$(uname -s)"
@@ -82,6 +83,15 @@ if [ "${SSH_PORT}" = "0" ] || [ "${SSH_PORT}" = "none" ]; then
     NET_FLAGS="-netdev user,id=net0 -device virtio-net-pci,netdev=net0"
 fi
 
+CLOUD_INIT_FLAGS=""
+if [ -n "${CLOUD_INIT_IMG}" ]; then
+    if [ ! -f "${CLOUD_INIT_IMG}" ]; then
+        echo "ERROR: CLOUD_INIT_IMG='${CLOUD_INIT_IMG}' not found." >&2
+        exit 1
+    fi
+    CLOUD_INIT_FLAGS="-drive file=${CLOUD_INIT_IMG},format=raw,if=virtio,readonly=on"
+fi
+
 case "${BOOT_MODE}" in
     uefi)
         if [ -z "${UEFI_BIOS}" ]; then
@@ -116,6 +126,7 @@ case "${BOOT_MODE}" in
             -m "${VM_MEM}" -smp "${VM_CPUS}" \
             -drive "if=pflash,format=raw,readonly=on,file=${UEFI_BIOS}" \
             -drive "file=${DISK_FILE},format=${QEMU_FMT},if=virtio" \
+            ${CLOUD_INIT_FLAGS} \
             ${NET_FLAGS} \
             -nographic \
             ${QEMU_EXTRA_ARGS}
@@ -139,6 +150,7 @@ case "${BOOT_MODE}" in
             -kernel "${KERNEL}" \
             -initrd "${INITRD}" \
             -drive "file=${ROOTFS},format=raw,if=virtio" \
+            ${CLOUD_INIT_FLAGS} \
             -append "console=${CONSOLE_DEV},115200 root=/dev/vda rw init=/sbin/init" \
             ${NET_FLAGS} \
             -nographic \

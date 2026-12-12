@@ -47,9 +47,11 @@ RUN apk add --no-cache \
     grub \
     grub-efi \
     e2fsprogs \
+    e2fsprogs-extra \
     dosfstools \
     mtools \
     sgdisk \
+    sfdisk \
     qemu-img \
     cpio \
     gzip \
@@ -77,3 +79,24 @@ RUN chmod +x /src/scripts/pack-vm-image.sh && \
 FROM scratch AS export
 
 COPY --from=vm-builder /out /
+
+# ==============================================================================
+# Stage 4: Build lightweight OrbStack Machine rootfs archive (.tar.zst)
+# ==============================================================================
+FROM alpine:3.21 AS orb-builder
+
+ARG TARGETARCH
+
+RUN apk add --no-cache tar zstd ca-certificates iproute2-minimal dhcpcd
+
+WORKDIR /src
+COPY --from=rustbox-builder /src/rustbox-static /src/rustbox-static
+COPY examples /src/examples
+COPY scripts/pack-orb-image.sh /src/scripts/pack-orb-image.sh
+
+RUN chmod +x /src/scripts/pack-orb-image.sh && \
+    OUT_DIR=/orb-out /src/scripts/pack-orb-image.sh "${TARGETARCH}"
+
+FROM scratch AS orb-export
+
+COPY --from=orb-builder /orb-out /
