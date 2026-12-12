@@ -26,6 +26,7 @@ const MS_STRICTATIME: u64 = 1 << 24;
 const MS_LAZYTIME: u64 = 1 << 25;
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::unnecessary_cast)]
 const _: () = {
     assert!(MS_RDONLY == libc::MS_RDONLY as u64);
     assert!(MS_NOSUID == libc::MS_NOSUID as u64);
@@ -439,6 +440,7 @@ fn perform_mount(
     let data_ptr = c_data
         .as_ref()
         .map_or(ptr::null(), |c| c.as_ptr().cast::<libc::c_void>());
+    #[allow(clippy::unnecessary_cast)]
     let flags = opts.flags as libc::c_ulong;
 
     // Bind, move, and remount operations do not require a filesystem type.

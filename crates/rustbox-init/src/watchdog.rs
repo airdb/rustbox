@@ -54,6 +54,7 @@ impl Watchdog {
         let mut actual_timeout = requested_timeout_secs.max(5) as libc::c_int;
         // Best-effort timeout configuration: some hardware watchdogs have fixed timeouts.
         // SAFETY: valid fd and mutable c_int pointer for WDIOC_SETTIMEOUT.
+        #[allow(clippy::unnecessary_cast)]
         let rc = unsafe { libc::ioctl(fd, WDIOC_SETTIMEOUT as _, &raw mut actual_timeout) };
         let timeout_secs = if rc == 0 && actual_timeout > 0 {
             actual_timeout as u32
