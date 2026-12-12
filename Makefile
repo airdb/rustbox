@@ -240,7 +240,10 @@ iot-image: ## Build power-loss-safe A/B IoT image (SquashFS+OverlayFS, optional 
 		./scripts/build-iot-image.sh
 
 iot-run: ## Boot built IoT A/B SquashFS+OverlayFS image in QEMU with PCI hardware watchdog
-	@arch="$${ARCH:-$$(case $$(uname -m) in arm64|aarch64) echo arm64;; *) echo amd64;; esac)}"; \
+	@arch="$(ARCH)"; \
+	if [ -z "$$arch" ]; then \
+		case "$$(uname -m)" in arm64|aarch64) arch=arm64 ;; *) arch=amd64 ;; esac; \
+	fi; \
 	ARCH="$$arch" DIST_DIR="$(DIST_DIR)" BOOT_MODE=uefi \
 	DISK_FILE="$(DIST_DIR)/rustbox-iot-$$arch.qcow2" \
 	VM_MEM="$(VM_MEM)" VM_CPUS="$(VM_CPUS)" SSH_PORT="$(SSH_PORT)" \
@@ -248,7 +251,10 @@ iot-run: ## Boot built IoT A/B SquashFS+OverlayFS image in QEMU with PCI hardwar
 		./scripts/run-vm.sh
 
 iot-test: ## Run headless QEMU smoke test on the A/B SquashFS+OverlayFS IoT image
-	@arch="$${ARCH:-$$(case $$(uname -m) in arm64|aarch64) echo arm64;; *) echo amd64;; esac)}"; \
+	@arch="$(ARCH)"; \
+	if [ -z "$$arch" ]; then \
+		case "$$(uname -m)" in arm64|aarch64) arch=arm64 ;; *) arch=amd64 ;; esac; \
+	fi; \
 	ARCH="$$arch" DIST_DIR="$(DIST_DIR)" BOOT_MODE=uefi \
 	DISK_FILE="$(DIST_DIR)/rustbox-iot-$$arch.qcow2" \
 	VM_MEM="$(VM_MEM)" VM_CPUS="$(VM_CPUS)" SSH_PORT=0 \

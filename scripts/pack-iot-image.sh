@@ -188,7 +188,7 @@ done
 copy_kernel_modules "${KVER}" "${ROOTFS_DIR}" \
     virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_net virtio_console \
     sd_mod sr_mod cdrom ahci nvme e1000 e1000e \
-    ext4 vfat isofs squashfs overlay nls_cp437 nls_iso8859-1 \
+    ext4 vfat isofs squashfs overlay nls_cp437 nls_iso8859-1 nls_utf8 nls_ascii \
     i6300esb softdog
 
 # 2. Build Read-Only SquashFS rootfs image

@@ -16,6 +16,10 @@ set -eu
 if command -v modprobe >/dev/null 2>&1; then
     modprobe isofs 2>/dev/null || true
     modprobe vfat 2>/dev/null || true
+    modprobe nls_cp437 2>/dev/null || true
+    modprobe nls_iso8859-1 2>/dev/null || true
+    modprobe nls_utf8 2>/dev/null || true
+    modprobe nls_ascii 2>/dev/null || true
     modprobe sr_mod 2>/dev/null || true
 fi
 
