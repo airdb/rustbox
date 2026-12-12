@@ -8,6 +8,7 @@ pub mod power;
 mod process;
 pub mod service;
 mod signals;
+pub mod watchdog;
 
 use std::ffi::OsString;
 

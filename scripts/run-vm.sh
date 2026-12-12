@@ -6,6 +6,7 @@ set -eu
 DIST_DIR="${DIST_DIR:-dist}"
 BOOT_MODE="${BOOT_MODE:-uefi}"
 DISK_FORMAT="${DISK_FORMAT:-qcow2}"
+DISK_FILE="${DISK_FILE:-}"
 VM_MEM="${VM_MEM:-256M}"
 VM_CPUS="${VM_CPUS:-2}"
 SSH_PORT="${SSH_PORT:-2222}"
@@ -108,10 +109,10 @@ case "${BOOT_MODE}" in
             exit 1
         fi
         if [ "${DISK_FORMAT}" = "img" ] || [ "${DISK_FORMAT}" = "raw" ]; then
-            DISK_FILE="${DIST_DIR}/rustbox-${ARCH}.img"
+            DISK_FILE="${DISK_FILE:-${DIST_DIR}/rustbox-${ARCH}.img}"
             QEMU_FMT="raw"
         else
-            DISK_FILE="${DIST_DIR}/rustbox-${ARCH}.qcow2"
+            DISK_FILE="${DISK_FILE:-${DIST_DIR}/rustbox-${ARCH}.qcow2}"
             QEMU_FMT="qcow2"
         fi
         if [ ! -f "${DISK_FILE}" ]; then

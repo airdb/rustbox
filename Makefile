@@ -32,9 +32,13 @@ DIST_DIR            ?= dist
 BOOT_MODE           ?= uefi
 ESP_MB              ?= 48
 ROOTFS_MB           ?= 128
+SLOT_MB             ?= 32
+DATA_MB             ?= 64
+IOT_EXTRAS          ?= 0
 VM_MEM              ?= 256M
 VM_CPUS             ?= 2
 SSH_PORT            ?= 2222
+CLOUD_INIT_IMG      ?=
 
 CARGO_FLAGS := -p rustbox
 ifeq ($(PROFILE),release)
@@ -69,7 +73,7 @@ INSTALL_ROOT := $(if $(DESTDIR),$(DESTDIR)/$(PREFIX),$(PREFIX))
         test check fmt fmt-check clippy \
         list list-full demo-init \
         install rootfs initramfs \
-        vm-image orb-image vm-run vm-test vm-clean \
+        vm-image orb-image iot-image iot-run iot-test bsp-image vm-run vm-test vm-clean \
         docker-build docker-build-init docker-run docker-run-init \
         compose-build compose-buildx compose-push compose-up compose-down compose-shell compose-init \
         uninstall clean distclean help
@@ -228,6 +232,31 @@ orb-image: ## Build OrbStack Machine rootfs archive (dist/rustbox-orb-<arch>.tar
 	DOCKER="$(DOCKER)" ARCH="$(ARCH)" DIST_DIR="$(DIST_DIR)" \
 	FEATURES="$(FEATURES)" NO_DEFAULT_FEATURES="$(NO_DEFAULT_FEATURES)" \
 		./scripts/build-orb-image.sh
+
+iot-image: ## Build power-loss-safe A/B IoT image (SquashFS+OverlayFS, optional IOT_EXTRAS=1)
+	DOCKER="$(DOCKER)" ARCH="$(ARCH)" DIST_DIR="$(DIST_DIR)" \
+	ESP_MB="$(ESP_MB)" SLOT_MB="$(SLOT_MB)" DATA_MB="$(DATA_MB)" IOT_EXTRAS="$(IOT_EXTRAS)" \
+	FEATURES="$(FEATURES)" NO_DEFAULT_FEATURES="$(NO_DEFAULT_FEATURES)" \
+		./scripts/build-iot-image.sh
+
+iot-run: ## Boot built IoT A/B SquashFS+OverlayFS image in QEMU with PCI hardware watchdog
+	@arch="$${ARCH:-$$(case $$(uname -m) in arm64|aarch64) echo arm64;; *) echo amd64;; esac)}"; \
+	ARCH="$$arch" DIST_DIR="$(DIST_DIR)" BOOT_MODE=uefi \
+	DISK_FILE="$(DIST_DIR)/rustbox-iot-$$arch.qcow2" \
+	VM_MEM="$(VM_MEM)" VM_CPUS="$(VM_CPUS)" SSH_PORT="$(SSH_PORT)" \
+	QEMU_EXTRA_ARGS="-device i6300esb -watchdog-action reset" \
+		./scripts/run-vm.sh
+
+iot-test: ## Run headless QEMU smoke test on the A/B SquashFS+OverlayFS IoT image
+	@arch="$${ARCH:-$$(case $$(uname -m) in arm64|aarch64) echo arm64;; *) echo amd64;; esac)}"; \
+	ARCH="$$arch" DIST_DIR="$(DIST_DIR)" BOOT_MODE=uefi \
+	DISK_FILE="$(DIST_DIR)/rustbox-iot-$$arch.qcow2" \
+	VM_MEM="$(VM_MEM)" VM_CPUS="$(VM_CPUS)" SSH_PORT=0 \
+	QEMU_EXTRA_ARGS="-device i6300esb -watchdog-action reset" \
+		./scripts/test-vm-boot.sh
+
+bsp-image: ## Repackage RustBox rootfs with board kernel + DTB (BOARD=rpi4|rk3588|allwinner|riscv64)
+	./scripts/pack-bsp-image.sh
 
 vm-run: ## Boot built VM image in QEMU (BOOT_MODE=uefi|direct, ARCH=arm64|amd64, optional CLOUD_INIT_IMG)
 	ARCH="$(ARCH)" DIST_DIR="$(DIST_DIR)" BOOT_MODE="$(BOOT_MODE)" \

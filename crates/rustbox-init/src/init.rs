@@ -10,6 +10,7 @@ use crate::inittab::{self, Action, DEFAULT_INITTAB_PATH, InittabEntry};
 use crate::power::{self, PowerAction};
 use crate::process;
 use crate::signals::SignalMonitor;
+use crate::watchdog::{DEFAULT_WATCHDOG_PATH, DEFAULT_WATCHDOG_TIMEOUT_SECS, Watchdog};
 
 const DEFAULT_PATH: &str = "/sbin:/usr/sbin:/bin:/usr/bin";
 const DEFAULT_SHELL: &str = "/bin/sh";
@@ -27,6 +28,8 @@ pub struct InitConfig {
     pub verbose: bool,
     pub default_shell: String,
     pub shutdown_grace: Duration,
+    pub watchdog_path: Option<PathBuf>,
+    pub watchdog_timeout_secs: u32,
 }
 
 impl Default for InitConfig {
@@ -38,6 +41,18 @@ impl Default for InitConfig {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_SHELL.to_string());
+        let watchdog_path = match std::env::var("RUSTBOX_WATCHDOG") {
+            Ok(v) if v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") => {
+                None
+            }
+            Ok(v) if !v.is_empty() => Some(PathBuf::from(v)),
+            _ => Some(PathBuf::from(DEFAULT_WATCHDOG_PATH)),
+        };
+        let watchdog_timeout_secs = std::env::var("RUSTBOX_WATCHDOG_TIMEOUT")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_WATCHDOG_TIMEOUT_SECS);
 
         Self {
             inittab_path: PathBuf::from(DEFAULT_INITTAB_PATH),
@@ -46,6 +61,8 @@ impl Default for InitConfig {
             verbose: false,
             default_shell,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+            watchdog_path,
+            watchdog_timeout_secs,
         }
     }
 }
@@ -125,6 +142,29 @@ pub fn init_main(args: Vec<OsString>) -> i32 {
                     }
                 }
             }
+            "--watchdog" => {
+                let Some(path) = iter.next() else {
+                    eprintln!("init: option '--watchdog' requires a device path");
+                    return 1;
+                };
+                config.watchdog_path = Some(PathBuf::from(path));
+            }
+            "--no-watchdog" => {
+                config.watchdog_path = None;
+            }
+            "--watchdog-timeout" => {
+                let Some(secs) = iter.next() else {
+                    eprintln!("init: option '--watchdog-timeout' requires seconds");
+                    return 1;
+                };
+                match secs.to_string_lossy().parse::<u32>() {
+                    Ok(v) if v > 0 => config.watchdog_timeout_secs = v,
+                    _ => {
+                        eprintln!("init: invalid watchdog timeout '{}'", secs.to_string_lossy());
+                        return 1;
+                    }
+                }
+            }
             other if other.starts_with('-') => {
                 eprintln!("init: unrecognized option '{other}'");
                 return 1;
@@ -184,6 +224,38 @@ pub fn run_init(config: InitConfig) -> i32 {
 
     // Phase 1: sysinit (sequential, blocking)
     run_blocking_phase(&config, &entries, Action::Sysinit);
+
+    // Arm hardware watchdog after sysinit (once /dev is mounted) when running as PID 1.
+    let mut watchdog: Option<Watchdog> = if is_pid1 {
+        config.watchdog_path.as_ref().and_then(|path| {
+            if !path.exists() {
+                return None;
+            }
+            match Watchdog::open(path, config.watchdog_timeout_secs) {
+                Ok(wdt) => {
+                    log_info(
+                        &config,
+                        &format!(
+                            "armed hardware watchdog {} (timeout={}s, ping={}s)",
+                            path.display(),
+                            wdt.timeout_secs(),
+                            wdt.ping_interval().as_secs()
+                        ),
+                    );
+                    Some(wdt)
+                }
+                Err(err) => {
+                    log_info(
+                        &config,
+                        &format!("hardware watchdog {} unavailable: {err}", path.display()),
+                    );
+                    None
+                }
+            }
+        })
+    } else {
+        None
+    };
 
     // Phase 2: wait (sequential, blocking)
     run_blocking_phase(&config, &entries, Action::Wait);
@@ -268,8 +340,8 @@ pub fn run_init(config: InitConfig) -> i32 {
             }
         }
 
-        // Compute poll timeout based on earliest pending respawn cooldown.
-        let timeout = if paused {
+        // Compute poll timeout based on earliest pending respawn cooldown and watchdog ping interval.
+        let respawn_timeout = if paused {
             None
         } else {
             supervised
@@ -279,8 +351,19 @@ pub fn run_init(config: InitConfig) -> i32 {
                 .min()
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
         };
+        let wdt_timeout = watchdog.as_ref().map(Watchdog::time_until_next_ping);
+        let timeout = match (respawn_timeout, wdt_timeout) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
 
         signals.wait_timeout(timeout);
+
+        if let Some(ref mut wdt) = watchdog {
+            let _ = wdt.maybe_ping(false);
+        }
 
         // Reap all exited/orphaned children.
         for (pid, status) in process::reap_all_children() {
@@ -364,6 +447,9 @@ pub fn run_init(config: InitConfig) -> i32 {
             run_blocking_phase(&config, &entries, Action::Shutdown);
             terminate_children(&config, &supervised, &once_pids, is_pid1);
             power::sync_filesystems();
+            if let Some(wdt) = watchdog.take() {
+                wdt.disarm_and_close();
+            }
 
             if is_pid1 {
                 if let Err(err) = power::perform_kernel_reboot(action) {

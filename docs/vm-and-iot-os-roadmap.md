@@ -187,8 +187,8 @@ qemu-system-aarch64 \
 - [x] 支持首次启动自动扩容根分区（`growpart` / `resize2fs`）
 
 ### Phase 3：面向真实 IoT / 移动嵌入式设备加固
-- [ ] **防断电根文件系统**：只读 `SquashFS` 根分区 + `OverlayFS` 可写数据分区，异常掉电不损坏系统
-- [ ] **A/B 双分区 OTA 升级**：双根分区 + 启动计数回滚，升级失败自动回退上一版本
-- [ ] **硬件看门狗（Watchdog）集成**：在 `rustbox-init` 主事件循环中支持 `/dev/watchdog` 定期喂狗（卡死自动硬件复位）
-- [ ] **精简内核与板级 BSP**：提供针对具体设备（如树莓派 / RK3588 / 全志 / RISC-V / ARM64 移动平台）的内核 + DTB 替换打包脚本
-- [ ] **无线与外设支持**：按需集成 `wpa_supplicant` / `iwd`（Wi-Fi）、蓝牙、GPIO / I2C / SPI 工具与低功耗休眠控制
+- [x] **防断电根文件系统**：只读 `SquashFS` 根分区 + `OverlayFS` 可写数据分区，异常掉电不损坏系统（`make iot-image` / `make iot-run` / `make iot-test`）
+- [x] **A/B 双分区 OTA 升级**：双根分区（`rootfs-a` / `rootfs-b`）+ GRUB `grubenv` 启动计数自动回滚（`rustbox-ota status|apply|commit|rollback|factory-reset`）
+- [x] **硬件看门狗（Watchdog）集成**：在 `rustbox-init` 主事件循环中原生支持 `/dev/watchdog` 定期喂狗与正常关机 magic-close 解除
+- [x] **精简内核与板级 BSP**：提供针对具体设备（树莓派 / RK3588 / 全志 / RISC-V / ARM64）的内核 + DTB 替换打包脚本（`scripts/pack-bsp-image.sh` / `make bsp-image`）
+- [x] **无线与外设支持**：提供 `rustbox-hw`（Wi-Fi / 蓝牙 / GPIO / I2C / SPI / 休眠控制）及可选 `IOT_EXTRAS=1` 构建参数集成 `wpa_supplicant` / `iw` / `i2c-tools` / `libgpiod`
