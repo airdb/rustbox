@@ -292,10 +292,10 @@ docker-build-init: ## Build FROM scratch Docker image with /sbin/init as PID 1 E
 	@$(MAKE) docker-build DOCKER_TARGET=init IMAGE_TAG=init
 
 docker-run: ## Run an interactive shell inside the built Docker image
-	$(DOCKER) run --rm -it "$(IMAGE_NAME):$(IMAGE_TAG)"
+	$(DOCKER) run --rm -it airdb/"$(IMAGE_NAME):$(IMAGE_TAG)"
 
 docker-run-init: ## Boot rustbox-init as PID 1 inside a Docker container
-	$(DOCKER) run --rm -it "$(IMAGE_NAME):init"
+	$(DOCKER) run --rm -it airdb/"$(IMAGE_NAME):init"
 
 compose-build: ## Build all default Docker Compose services
 	RUSTBOX_GIT_SHA="$${RUSTBOX_GIT_SHA:-$$(git rev-parse --short HEAD 2>/dev/null || true)}" \

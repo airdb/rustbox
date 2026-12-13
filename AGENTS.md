@@ -12,13 +12,13 @@ This document provides concise architectural context, invariants, and workflows 
 | --- | --- | --- |
 | **Coreutils** | `uutils/coreutils` (`uu_*` `0.13.0`, `uucore` `0.13.0`) | 103 common, Tier-1, and Unix utilities (`ls`, `cat`, `cp`, `chmod`, `chroot`, `sha256sum`, `stat`, `stty`, `[`, etc.) |
 | **Shell** | `reubeno/brush` (`brush-shell` `0.5.0`) | `sh`, `ash`, `bash`, `brush` — with all RustBox applets wired as bundled shims |
-| **Init Suite** | `crates/rustbox-init` (native to this repo) | `init`, `linuxrc`, `halt`, `poweroff`, `reboot`, `systemctl` |
+| **Init Suite** | `crates/rustbox-init` (native to this repo) | `init`, `linuxrc`, `halt`, `poweroff`, `reboot`, `systemctl`, `mount`, `umount` |
 | **APT / dpkg** | `crates/rustbox-apt` (native pure-Rust to this repo) | `apt`, `apt-get`, `dpkg`, `dpkg-maintscript-helper`, `dpkg-realpath`, `dpkg-statoverride`, `update-alternatives`, `invoke-rc.d`, `update-rc.d`, `deb-systemd-helper`, `deb-systemd-invoke` |
 | **Text Utils** | `crates/rustbox/src/{grep,sed}.rs` (native pure-Rust) | `grep`, `egrep`, `fgrep`, `sed` (backed by `regex`) |
 | **Archive Utils** | `crates/rustbox/src/archive.rs` (native pure-Rust) | `tar`, `gzip`, `gunzip`, `zcat` (reusing `tar`/`flate2`/`lzma-rs`/`ruzstd`) |
 | **System & Search** | `crates/rustbox/src/{find,sysutils}.rs` (native pure-Rust) | `find`, `xargs`, `ps`, `free`, `which`, `clear`, PAM-free `su` |
 
-Total default build: **139 applets** in one binary.
+Total default build: **141 applets** in one binary.
 
 ---
 
@@ -29,31 +29,42 @@ rustbox/
 ├── Cargo.toml                           # Workspace root + size-optimized release profile
 ├── Makefile                             # Build, test, check, install, rootfs, initramfs, Docker & Compose
 ├── Dockerfile                           # Multi-stage static musl builder -> FROM scratch (targets: base, init, runtime)
-├── compose.yaml                         # Services: rustbox (shell), rustbox-init (PID 1), rustbox-minimal (profile)
+├── Dockerfile.vm                        # Rootless VM / OrbStack / IoT image builder
+├── docker-compose.yaml                  # Services: rustbox (shell), rustbox-init (PID 1), rustbox-minimal (profile)
 ├── examples/
 │   ├── inittab                          # Linux rootfs / initramfs /etc/inittab example
 │   ├── inittab.local                    # Safe non-PID-1 local demo inittab (macOS/Linux)
-│   └── inittab.docker                   # Container PID 1 /etc/inittab mounted by compose.yaml
+│   ├── inittab.docker                   # Container PID 1 /etc/inittab mounted by docker-compose.yaml
+│   └── inittab.os                       # Standalone OS / VM /etc/inittab template
 └── crates/
     ├── rustbox/                         # Multi-call binary crate
-    │   ├── Cargo.toml                   # Feature flags: default = ["coreutils", "shell", "init"]
+    │   ├── Cargo.toml                   # Feature flags: default = ["coreutils", "shell", "init", "apt", "text", "archive", "utils"]
     │   ├── src/
     │   │   ├── main.rs                  # Entrypoint: bundled fast-path -> argv[0] -> subcommand / meta-flags
     │   │   ├── applets.rs               # Unified Applet registry, FHS InstallDir, bundled_command_map()
     │   │   ├── coreutils.rs             # uutils/coreutils adapter macro (SIGPIPE + Fluent i18n + stdout flush)
     │   │   ├── shell.rs                 # brush-shell integration + exec re-dispatch for subcommand mode
-    │   │   └── installer.rs             # --list, --list-full, --install [-s] [DIR]
+    │   │   ├── installer.rs             # --list, --list-full, --install [-s] [DIR]
+    │   │   ├── uptime.rs                # Container & MicroVM-aware uptime wrapper
+    │   │   └── {grep,sed,archive,find,sysutils}.rs  # Native pure-Rust text, archive, search & system utilities
     │   └── tests/
-    │       └── integration.rs           # End-to-end tests: --list, --install, PATH="" brush, init lifecycle, SIGHUP reload
+    │       ├── integration.rs           # End-to-end tests: --list, --install, PATH="" brush, init lifecycle, SIGHUP reload
+    │       └── parser_fuzz.rs           # Tar path-traversal security and parser fuzz tests
+    ├── rustbox-apt/                     # Pure-Rust APT / dpkg / OpenPGP verification crate
+    │   ├── Cargo.toml
+    │   └── src/                         # cli, config, db, deb, deb822, maintscript, pgp, repo, resolver, sources, alternatives
     └── rustbox-init/                    # BusyBox-compatible PID 1 library crate (only depends on `libc`)
         ├── Cargo.toml
         └── src/
-            ├── lib.rs                   # Public entrypoints: init_main, linuxrc_main, halt_main, poweroff_main, reboot_main
+            ├── lib.rs                   # Public entrypoints: init, linuxrc, halt, poweroff, reboot, systemctl, mount, umount
             ├── inittab.rs               # /etc/inittab parser, 8 BusyBox actions, default table, command tokenizer + unit tests
             ├── signals.rs               # POSIX self-pipe + AtomicBool signal monitor & reset_child_signals()
             ├── process.rs               # Child spawn, setsid, TTY attach (TIOCSCTTY), askfirst prompt, zombie reaping
             ├── init.rs                  # PID 1 state machine (sysinit -> wait -> once -> respawn/reload/shutdown)
-            └── power.rs                 # halt/poweroff/reboot CLI, Linux reboot(2), RUSTBOX_INIT_PID signaling
+            ├── power.rs                 # halt/poweroff/reboot CLI, Linux reboot(2), RUSTBOX_INIT_PID signaling
+            ├── mount.rs                 # Pure-Rust Linux mount(2) / umount2(2) applets
+            ├── service.rs               # Container-friendly systemctl applet (parses .service units without systemd)
+            └── watchdog.rs              # Linux /dev/watchdog hardware keepalive & magic-close disarm
 ```
 
 ---
@@ -154,4 +165,4 @@ docker compose up rustbox-init
 - [ ] `cargo test --workspace` passes (all unit tests in `rustbox-init` + end-to-end tests in `rustbox`).
 - [ ] `make check` passes with **0 compiler warnings** across default, `init`-only, and `init,shell` feature sets.
 - [ ] If touching `inittab`, `init`, or `power`, verify both `--dry-run` and live non-PID-1 lifecycle tests (`init_dry_run_and_full_lifecycle_with_reboot_applet`, `init_sighup_reloads_inittab_and_poweroff_shuts_down`).
-- [ ] If touching `Dockerfile` or `compose.yaml`, ensure `--target "${HOST_TRIPLE}"` stays intact for static musl compilation and `/etc/inittab` paths match.
+- [ ] If touching `Dockerfile` or `docker-compose.yaml`, ensure `--target "${HOST_TRIPLE}"` stays intact for static musl compilation and `/etc/inittab` paths match.

@@ -127,6 +127,12 @@ impl DpkgDb {
             .get("Package")
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "control missing Package"))?
             .to_string();
+        if !is_valid_package_name(&name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid Debian package name '{name}'"),
+            ));
+        }
         let version = control.get("Version").unwrap_or("0").to_string();
         let architecture = control.get("Architecture").unwrap_or("all").to_string();
         let provides = control
@@ -265,6 +271,24 @@ fn is_protected_dir(rel: &str) -> bool {
             | "sys"
             | "root"
     )
+}
+
+/// Validate a Debian package name per Debian Policy §5.6.1.
+///
+/// Package names must be at least 2 characters long, start with an ASCII lowercase
+/// letter or digit, and contain only `[a-z0-9+.-]`. This also guarantees the name
+/// is safe to join into `/var/lib/dpkg/info/<pkg>.*` without path traversal.
+pub fn is_valid_package_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.len() < 2 {
+        return false;
+    }
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
 }
 
 /// Helper to safely validate and normalize an archive path relative to `root_dir`.

@@ -17,7 +17,7 @@ use ruzstd::decoding::StreamingDecoder;
 use tar::{Archive as TarArchive, EntryType};
 
 use crate::config::AptConfig;
-use crate::db::{DpkgDb, sanitize_archive_path};
+use crate::db::{DpkgDb, is_valid_package_name, sanitize_archive_path};
 use crate::deb822::{Stanza, parse_stanzas};
 
 /// Parsed metadata and extracted file manifest from installing a `.deb` package.
@@ -41,12 +41,64 @@ pub fn install_deb(
     Ok(report)
 }
 
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.0.as_deref()
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.0 {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+struct ParsedControl {
+    stanza: Stanza,
+    pkg_name: String,
+    pkg_ver: String,
+    scripts: ControlFiles,
+}
+
+fn parse_and_validate_control(control_name: &str, control_raw: &[u8]) -> io::Result<ParsedControl> {
+    let control_tar = decompress_by_name(control_name, control_raw)?;
+    let (stanza, scripts) = read_control_tar(&control_tar)?;
+
+    let pkg_name = stanza
+        .get("Package")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "control missing Package field"))?
+        .to_string();
+    if !is_valid_package_name(&pkg_name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid Debian package name '{pkg_name}'"),
+        ));
+    }
+    let pkg_ver = stanza.get("Version").unwrap_or("0").to_string();
+
+    Ok(ParsedControl {
+        stanza,
+        pkg_name,
+        pkg_ver,
+        scripts,
+    })
+}
+
 /// Unpack a `.deb` archive into `config.root_dir` and update `db` without running
 /// `postinst` hooks yet. Call [`configure_packages`] once all `.deb`s in a batch are unpacked.
 ///
-/// Streams `data.tar.*` directly from disk/decompressor into the filesystem in O(1) RAM so
-/// large Debian packages (`git`, `python3`, `nodejs`, etc.) unpack safely inside small-memory
-/// containers and MicroVMs without triggering OOM.
+/// Validates `control.tar.*` before touching the filesystem, then streams `data.tar.*`
+/// directly from disk/decompressor into the filesystem in O(1) RAM so large Debian packages
+/// (`git`, `python3`, `nodejs`, etc.) unpack safely inside small-memory containers and MicroVMs
+/// without triggering OOM.
 pub fn unpack_deb(
     config: &AptConfig,
     db: &mut DpkgDb,
@@ -55,9 +107,9 @@ pub fn unpack_deb(
     let file = File::open(deb_path)?;
     let mut archive = ar::Archive::new(BufReader::with_capacity(64 * 1024, file));
 
-    let mut control_bytes: Option<(String, Vec<u8>)> = None;
+    let mut parsed_control: Option<ParsedControl> = None;
     let mut installed_files: Option<Vec<String>> = None;
-    let mut deferred_data: Option<(String, PathBuf)> = None;
+    let mut deferred_data: Option<(String, TempFileGuard)> = None;
 
     while let Some(entry_res) = archive.next_entry() {
         let mut entry = entry_res?;
@@ -68,47 +120,61 @@ pub fn unpack_deb(
         if name.starts_with("control.tar") {
             let mut buf = Vec::new();
             entry.read_to_end(&mut buf)?;
-            control_bytes = Some((name, buf));
+            // 1. Parse and validate control.tar.* immediately before extracting any payload files.
+            parsed_control = Some(parse_and_validate_control(&name, &buf)?);
         } else if name.starts_with("data.tar") {
-            if control_bytes.is_some() {
+            if parsed_control.is_some() {
                 // Standard `.deb` order (`control.tar.*` precedes `data.tar.*`):
-                // stream `data.tar.*` directly without buffering the archive in RAM.
+                // control is already validated, so stream `data.tar.*` directly in O(1) RAM.
                 installed_files = Some(extract_data_stream(config, &name, entry)?);
             } else {
-                // Rare out-of-order `.deb`: spill `data.tar.*` to a temp file in O(1) RAM.
+                // Rare out-of-order `.deb`: spill `data.tar.*` to a temp file in O(1) RAM
+                // and extract only after `control.tar.*` has been validated.
                 let tmp_path = unique_unpack_temp_path(config, &name);
                 if let Some(parent) = tmp_path.parent() {
                     fs::create_dir_all(parent)?;
                 }
+                let guard = TempFileGuard::new(tmp_path.clone());
                 let mut writer = BufWriter::with_capacity(64 * 1024, File::create(&tmp_path)?);
                 io::copy(&mut entry, &mut writer)?;
                 writer.flush()?;
-                deferred_data = Some((name, tmp_path));
+                deferred_data = Some((name, guard));
             }
         }
     }
 
-    let (control_name, control_raw) = control_bytes.ok_or_else(|| {
-        if let Some((_, ref tmp)) = deferred_data {
-            let _ = fs::remove_file(tmp);
-        }
+    let ParsedControl {
+        stanza: control_stanza,
+        pkg_name,
+        pkg_ver,
+        scripts,
+    } = parsed_control.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("'{}' is missing control.tar.*", deb_path.display()),
         )
     })?;
 
-    // 1. Parse control.tar.* (extract `./control` and maintainer scripts).
-    let control_tar = decompress_by_name(&control_name, &control_raw)?;
-    let (control_stanza, scripts) = read_control_tar(&control_tar)?;
+    // 2. Extract deferred data.tar.* if it appeared before control.tar.* (before writing
+    //    dpkg metadata so a missing or corrupt data archive leaves no stale scripts behind).
+    let installed_files = match (installed_files, deferred_data) {
+        (Some(files), _) => files,
+        (None, Some((data_name, tmp_guard))) => {
+            let tmp_path = tmp_guard.path().expect("temp file guard holds path");
+            File::open(tmp_path).and_then(|f| {
+                extract_data_stream(config, &data_name, BufReader::with_capacity(64 * 1024, f))
+            })?
+        }
+        (None, None) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("'{}' is missing data.tar.*", deb_path.display()),
+            ));
+        }
+    };
+    let files_extracted = installed_files.len();
 
-    let pkg_name = control_stanza
-        .get("Package")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "control missing Package field"))?
-        .to_string();
-    let pkg_ver = control_stanza.get("Version").unwrap_or("0").to_string();
-
-    // 2. Save maintainer scripts & control metadata (`templates`, `config`, `conffiles`, ...)
+    // 3. Save maintainer scripts & control metadata (`templates`, `config`, `conffiles`, ...)
     //    under /var/lib/dpkg/info/<pkg>.<file>.
     fs::create_dir_all(config.dpkg_info_dir())?;
     let mut postinst_path = None;
@@ -128,24 +194,6 @@ pub fn unpack_deb(
             postinst_path = Some(dest);
         }
     }
-
-    // 3. Extract deferred data.tar.* if it appeared before control.tar.*.
-    let installed_files = match (installed_files, deferred_data) {
-        (Some(files), _) => files,
-        (None, Some((data_name, tmp_path))) => {
-            let res = File::open(&tmp_path)
-                .and_then(|f| extract_data_stream(config, &data_name, BufReader::with_capacity(64 * 1024, f)));
-            let _ = fs::remove_file(&tmp_path);
-            res?
-        }
-        (None, None) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("'{}' is missing data.tar.*", deb_path.display()),
-            ));
-        }
-    };
-    let files_extracted = installed_files.len();
 
     // 4. Record in /var/lib/dpkg/status and /var/lib/dpkg/info/<pkg>.list.
     db.record_install(config, control_stanza, &installed_files)?;
@@ -203,7 +251,7 @@ pub fn configure_packages(config: &AptConfig, reports: &[InstallReport]) -> Vec<
 
 /// Run `postinst configure` for an already-installed package (used by `dpkg --configure`).
 pub fn configure_installed_package(config: &AptConfig, pkg_name: &str, version: &str) -> bool {
-    if config.no_scripts || config.root_dir != Path::new("/") {
+    if config.no_scripts || config.root_dir != Path::new("/") || !is_valid_package_name(pkg_name) {
         return true;
     }
     refresh_ldconfig();
@@ -226,7 +274,7 @@ pub fn configure_installed_package(config: &AptConfig, pkg_name: &str, version: 
 
 /// Run `prerm remove` for a package before deleting its files (best-effort).
 pub fn run_prerm(config: &AptConfig, pkg_name: &str) {
-    if config.no_scripts || config.root_dir != Path::new("/") {
+    if config.no_scripts || config.root_dir != Path::new("/") || !is_valid_package_name(pkg_name) {
         return;
     }
     let script = config.dpkg_info_dir().join(format!("{pkg_name}.prerm"));
@@ -287,7 +335,7 @@ fn read_control_tar(tar_bytes: &[u8]) -> io::Result<(Stanza, ControlFiles)> {
             let mut text = String::new();
             entry.read_to_string(&mut text)?;
             control_stanza = parse_stanzas(&text).into_iter().next();
-        } else if !fname.is_empty() && !fname.contains('/') {
+        } else if is_valid_control_filename(fname) {
             // Preserve all control archive files (preinst, postinst, prerm, postrm,
             // config, templates, conffiles, triggers, shlibs, symbols, md5sums, ...).
             let mut data = Vec::new();
@@ -303,6 +351,15 @@ fn read_control_tar(tar_bytes: &[u8]) -> io::Result<(Stanza, ControlFiles)> {
         )
     })?;
     Ok((stanza, scripts))
+}
+
+fn is_valid_control_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
 }
 
 /// Core RustBox paths that `.deb` extraction must never overwrite so RustBox's

@@ -71,7 +71,7 @@ pub struct Applet {
 
 /// Build the sorted list of all compiled-in applets.
 pub fn all_applets() -> Vec<Applet> {
-    let mut applets = Vec::with_capacity(120);
+    let mut applets = Vec::with_capacity(144);
 
     #[cfg(feature = "shell")]
     {

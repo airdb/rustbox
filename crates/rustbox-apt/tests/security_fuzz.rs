@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use rustbox_apt::config::AptConfig;
-use rustbox_apt::db::{DpkgDb, sanitize_archive_path};
+use rustbox_apt::db::{DpkgDb, is_valid_package_name, sanitize_archive_path};
 use rustbox_apt::deb::{self, decompress_by_name};
 use rustbox_apt::deb822::{compare_versions, parse_stanzas, strip_pgp_clearsign};
 use rustbox_apt::pgp::{self, parse_public_keys, verify_detached_release, verify_inrelease};
@@ -219,6 +219,117 @@ fn deb_unpack_blocks_dotdot_symlink_slip_and_protected_overwrites() {
             "expected None for {bad}"
         );
     }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn deb_unpack_rejects_invalid_package_name_and_corrupt_control_before_extracting_data() {
+    let tmp = unique_temp_dir("control-first");
+    let root = tmp.join("root");
+    let outside = tmp.join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    // Unit-check Debian package name validation.
+    for valid in ["jq", "libc6", "libstdc++6", "g++-12", "python3.11", "0ad"] {
+        assert!(is_valid_package_name(valid), "expected valid: {valid}");
+    }
+    for invalid in [
+        "",
+        "a",
+        "-bad",
+        ".bad",
+        "+bad",
+        "Upper",
+        "../evil",
+        "foo/bar",
+        "foo\\bar",
+        "foo bar",
+        "foo_bar",
+    ] {
+        assert!(!is_valid_package_name(invalid), "expected invalid: {invalid}");
+    }
+
+    let mut data_tar = raw_tar_entry("./usr/share/should-not-exist.txt", b'0', "", b"payload");
+    data_tar.extend_from_slice(&[0u8; 1024]);
+
+    let cfg = AptConfig {
+        root_dir: root.clone(),
+        arch: "amd64".to_string(),
+        no_scripts: true,
+        ..AptConfig::default()
+    };
+    let mut db = DpkgDb::load(&cfg).unwrap();
+
+    // 1. Malicious `Package` field attempting path traversal out of `/var/lib/dpkg/info/`.
+    let mut ctrl_tar = raw_tar_entry(
+        "./control",
+        b'0',
+        "",
+        b"Package: ../../../../../outside/pwned\nVersion: 1.0\nArchitecture: all\n",
+    );
+    ctrl_tar.extend_from_slice(&raw_tar_entry("./postinst", b'0', "", b"#!/bin/sh\necho pwn\n"));
+    ctrl_tar.extend_from_slice(&[0u8; 1024]);
+
+    let mut ctrl_gz = GzEncoder::new(Vec::new(), Compression::default());
+    ctrl_gz.write_all(&ctrl_tar).unwrap();
+    let ctrl_gz_bytes = ctrl_gz.finish().unwrap();
+
+    let mut data_gz = GzEncoder::new(Vec::new(), Compression::default());
+    data_gz.write_all(&data_tar).unwrap();
+    let data_gz_bytes = data_gz.finish().unwrap();
+
+    let mut bad_pkg_deb = Vec::new();
+    {
+        let mut ar_builder = ar::Builder::new(&mut bad_pkg_deb);
+        for (name, bytes) in [
+            ("debian-binary", b"2.0\n".as_slice()),
+            ("control.tar.gz", ctrl_gz_bytes.as_slice()),
+            ("data.tar.gz", data_gz_bytes.as_slice()),
+        ] {
+            let mut hdr = ar::Header::new(name.as_bytes().to_vec(), bytes.len() as u64);
+            hdr.set_mode(0o644);
+            ar_builder.append(&hdr, bytes).unwrap();
+        }
+    }
+    let bad_pkg_path = tmp.join("bad-pkg-name.deb");
+    fs::write(&bad_pkg_path, bad_pkg_deb).unwrap();
+
+    let err = deb::unpack_deb(&cfg, &mut db, &bad_pkg_path)
+        .expect_err("must reject invalid Package name");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        !outside.join("pwned.postinst").exists() && !outside.join("pwned.list").exists(),
+        "invalid Package name escaped dpkg info dir!"
+    );
+    assert!(
+        !root.join("usr/share/should-not-exist.txt").exists(),
+        "data.tar must NOT be extracted when control validation fails!"
+    );
+
+    // 2. Corrupt `control.tar.gz` paired with a valid `data.tar.gz` must not leave extracted files.
+    let mut corrupt_ctrl_deb = Vec::new();
+    {
+        let mut ar_builder = ar::Builder::new(&mut corrupt_ctrl_deb);
+        for (name, bytes) in [
+            ("debian-binary", b"2.0\n".as_slice()),
+            ("control.tar.gz", b"not-valid-gzip".as_slice()),
+            ("data.tar.gz", data_gz_bytes.as_slice()),
+        ] {
+            let mut hdr = ar::Header::new(name.as_bytes().to_vec(), bytes.len() as u64);
+            hdr.set_mode(0o644);
+            ar_builder.append(&hdr, bytes).unwrap();
+        }
+    }
+    let corrupt_path = tmp.join("corrupt-control.deb");
+    fs::write(&corrupt_path, corrupt_ctrl_deb).unwrap();
+
+    assert!(deb::unpack_deb(&cfg, &mut db, &corrupt_path).is_err());
+    assert!(
+        !root.join("usr/share/should-not-exist.txt").exists(),
+        "data.tar must NOT be extracted when control.tar is corrupt!"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

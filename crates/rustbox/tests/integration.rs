@@ -346,11 +346,20 @@ fn init_dry_run_and_full_lifecycle_with_reboot_applet() {
 #[test]
 fn init_sighup_reloads_inittab_and_poweroff_shuts_down() {
     let tmp = unique_temp_dir("reload");
+    let ready = tmp.join("ready.txt");
     let marker = tmp.join("reloaded.txt");
     let inittab = tmp.join("inittab");
     let bin = rustbox_bin();
 
-    fs::write(&inittab, format!("::respawn:{} sleep 30\n", bin.display())).unwrap();
+    fs::write(
+        &inittab,
+        format!(
+            "::respawn:{bin} sh -c 'echo ready > {ready}; sleep 30'\n",
+            bin = bin.display(),
+            ready = ready.display()
+        ),
+    )
+    .unwrap();
 
     let mut child = Command::new(&bin)
         .args([
@@ -367,7 +376,22 @@ fn init_sighup_reloads_inittab_and_poweroff_shuts_down() {
         .expect("spawn init");
 
     let init_pid = child.id();
-    thread::sleep(Duration::from_millis(200));
+
+    // Wait until init has installed its signal handlers and entered the supervised loop.
+    let ready_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if fs::read_to_string(&ready)
+            .map(|s| s.trim() == "ready")
+            .unwrap_or(false)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < ready_deadline,
+            "timed out waiting for init to enter supervised loop"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
 
     // Update inittab to add a new respawn entry that writes a marker file, then send SIGHUP.
     let updated = format!(

@@ -107,6 +107,7 @@ impl SignalMonitor {
         for &sig in MANAGED_SIGNALS {
             install_handler(sig, handle_signal as *const () as libc::sighandler_t)?;
         }
+        unblock_managed_signals()?;
 
         Ok(Self {
             read_fd: fds[0],
@@ -209,6 +210,24 @@ fn clear_all_flags() {
     FLAG_RESTART.store(false, Ordering::SeqCst);
     FLAG_PAUSE.store(false, Ordering::SeqCst);
     FLAG_RESUME.store(false, Ordering::SeqCst);
+}
+
+fn unblock_managed_signals() -> io::Result<()> {
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe {
+        if libc::sigemptyset(&raw mut set) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for &sig in MANAGED_SIGNALS {
+            if libc::sigaddset(&raw mut set, sig) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if libc::sigprocmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 fn install_handler(sig: libc::c_int, handler: libc::sighandler_t) -> io::Result<()> {
