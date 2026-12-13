@@ -69,17 +69,7 @@ touch "${ROOTFS_DIR}/var/lib/dpkg/status"
 
 cp /src/rustbox-static "${ROOTFS_DIR}/bin/rustbox"
 chmod 0755 "${ROOTFS_DIR}/bin/rustbox"
-
-for rel in $("${ROOTFS_DIR}/bin/rustbox" --list-full); do
-    case "$rel" in
-        bin/*)      target="rustbox" ;;
-        sbin/*)     target="../bin/rustbox" ;;
-        usr/bin/*)  target="../../bin/rustbox" ;;
-        usr/sbin/*) target="../../bin/rustbox" ;;
-        *)          target="bin/rustbox" ;;
-    esac
-    ln -sf "$target" "${ROOTFS_DIR}/${rel}"
-done
+"${ROOTFS_DIR}/bin/rustbox" --install -s --relative "${ROOTFS_DIR}"
 
 cp /src/examples/inittab.docker "${ROOTFS_DIR}/etc/inittab"
 cp /src/examples/sources.list "${ROOTFS_DIR}/etc/apt/sources.list"

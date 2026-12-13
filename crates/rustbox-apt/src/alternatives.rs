@@ -379,13 +379,61 @@ pub fn run_update_alternatives(args: Vec<OsString>) -> i32 {
             path,
             priority,
             slaves,
-        } => cmd_install(&cfg, link, name, path, priority, slaves),
-        AltAction::Remove { name, path } => cmd_remove(&cfg, &name, &path),
-        AltAction::RemoveAll { name } => cmd_remove_all(&cfg, &name),
-        AltAction::Set { name, path } => cmd_set(&cfg, &name, &path),
-        AltAction::Auto { name } => cmd_auto(&cfg, &name),
-        AltAction::Display { name } => cmd_display(&cfg, &name),
-        AltAction::List { name } => cmd_list(&cfg, &name),
+        } => {
+            if let Err(e) = validate_alternative_name(&name) {
+                eprintln!("update-alternatives: {e}");
+                return 2;
+            }
+            for s in &slaves {
+                if let Err(e) = validate_alternative_name(&s.name) {
+                    eprintln!("update-alternatives: {e}");
+                    return 2;
+                }
+            }
+            cmd_install(&cfg, link, name, path, priority, slaves)
+        }
+        AltAction::Remove { name, path } => {
+            if let Err(e) = validate_alternative_name(&name) {
+                eprintln!("update-alternatives: {e}");
+                return 2;
+            }
+            cmd_remove(&cfg, &name, &path)
+        }
+        AltAction::RemoveAll { name } => {
+            if let Err(e) = validate_alternative_name(&name) {
+                eprintln!("update-alternatives: {e}");
+                return 2;
+            }
+            cmd_remove_all(&cfg, &name)
+        }
+        AltAction::Set { name, path } => {
+            if let Err(e) = validate_alternative_name(&name) {
+                eprintln!("update-alternatives: {e}");
+                return 2;
+            }
+            cmd_set(&cfg, &name, &path)
+        }
+        AltAction::Auto { name } => {
+            if let Err(e) = validate_alternative_name(&name) {
+                eprintln!("update-alternatives: {e}");
+                return 2;
+            }
+            cmd_auto(&cfg, &name)
+        }
+        AltAction::Display { name } => {
+            if let Err(e) = validate_alternative_name(&name) {
+                eprintln!("update-alternatives: {e}");
+                return 2;
+            }
+            cmd_display(&cfg, &name)
+        }
+        AltAction::List { name } => {
+            if let Err(e) = validate_alternative_name(&name) {
+                eprintln!("update-alternatives: {e}");
+                return 2;
+            }
+            cmd_list(&cfg, &name)
+        }
         AltAction::GetSelections => cmd_get_selections(&cfg),
     };
 
@@ -650,6 +698,25 @@ fn save_group(cfg: &AltConfig, group: &AlternativeGroup) -> io::Result<()> {
     fs::rename(&tmp, &path)
 }
 
+/// Validate an alternative name to prevent path traversal outside `altdir` / `admindir`.
+pub fn is_valid_alternative_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+        && !name.chars().any(char::is_whitespace)
+}
+
+fn validate_alternative_name(name: &str) -> Result<(), String> {
+    if is_valid_alternative_name(name) {
+        Ok(())
+    } else {
+        Err(format!("invalid alternative name '{name}'"))
+    }
+}
+
 fn resolve_in_root(root: &Path, abs_path: &str) -> PathBuf {
     root.join(abs_path.trim_start_matches('/'))
 }
@@ -676,4 +743,29 @@ fn print_usage() {
          \x20 -q, --quiet       Suppress informational output\n\
          \x20 -h, --help        Show this help message"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_alternative_names_against_path_traversal() {
+        for valid in ["editor", "vim", "python3.11", "x-www-browser", "awk.1.gz"] {
+            assert!(is_valid_alternative_name(valid), "expected valid: {valid}");
+        }
+        for invalid in ["", ".", "..", "../evil", "a/b", "a\\b", "bad name", "nul\0byte"] {
+            assert!(!is_valid_alternative_name(invalid), "expected invalid: {invalid}");
+        }
+
+        let rc = run_update_alternatives(vec![
+            OsString::from("update-alternatives"),
+            OsString::from("--install"),
+            OsString::from("/usr/bin/foo"),
+            OsString::from("../../etc/cron.d/pwn"),
+            OsString::from("/bin/true"),
+            OsString::from("10"),
+        ]);
+        assert_eq!(rc, 2);
+    }
 }

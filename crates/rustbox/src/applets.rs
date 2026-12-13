@@ -47,6 +47,16 @@ impl InstallDir {
             format!("{dir}/{name}")
         }
     }
+
+    /// Portable relative symlink target pointing to `/bin/rustbox` from this FHS directory.
+    pub const fn relative_rustbox_target(self) -> &'static str {
+        match self {
+            Self::Root => "bin/rustbox",
+            Self::Bin => "rustbox",
+            Self::Sbin => "../bin/rustbox",
+            Self::UsrBin | Self::UsrSbin => "../../bin/rustbox",
+        }
+    }
 }
 
 /// Entry-point dispatch style.

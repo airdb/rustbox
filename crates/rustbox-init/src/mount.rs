@@ -263,13 +263,13 @@ pub fn mount_main(args: Vec<OsString>) -> i32 {
         return 1;
     }
 
-    let source = &positional[0];
+    let source = resolve_mount_source(&positional[0]);
     let target = &positional[1];
     if fake {
         return 0;
     }
 
-    match perform_mount(Some(source), target, fstype.as_deref(), &parsed_opts) {
+    match perform_mount(Some(&source), target, fstype.as_deref(), &parsed_opts) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!("mount: mounting {source} on {target} failed: {err}");
@@ -338,8 +338,9 @@ fn mount_all_from_fstab(filter_type: Option<&str>, extra_opts: &[String], fake: 
         if fake {
             continue;
         }
+        let resolved_source = resolve_mount_source(&entry.source);
         if let Err(err) = perform_mount(
-            Some(&entry.source),
+            Some(&resolved_source),
             &entry.target,
             Some(&entry.fstype),
             &parsed,
@@ -389,7 +390,8 @@ fn mount_single_from_fstab(
     }
 
     let ft = override_type.unwrap_or(&entry.fstype);
-    match perform_mount(Some(&entry.source), &entry.target, Some(ft), &parsed) {
+    let resolved_source = resolve_mount_source(&entry.source);
+    match perform_mount(Some(&resolved_source), &entry.target, Some(ft), &parsed) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!(
@@ -399,6 +401,49 @@ fn mount_single_from_fstab(
             1
         }
     }
+}
+
+/// Parse `UUID=`, `LABEL=`, `PARTLABEL=`, or `PARTUUID=` mount source specifiers into
+/// their canonical `/dev/disk/by-*` path (if well-formed).
+fn parse_device_tag_path(source: &str) -> Option<String> {
+    let (subdir, raw_val) = if let Some(v) = source.strip_prefix("UUID=") {
+        ("by-uuid", v)
+    } else if let Some(v) = source.strip_prefix("LABEL=") {
+        ("by-label", v)
+    } else if let Some(v) = source.strip_prefix("PARTLABEL=") {
+        ("by-partlabel", v)
+    } else {
+        let v = source.strip_prefix("PARTUUID=")?;
+        ("by-partuuid", v)
+    };
+    let val = raw_val.trim().trim_matches('"').trim_matches('\'');
+    if val.is_empty() || val.contains('/') || val.contains('\0') {
+        return None;
+    }
+    Some(format!("/dev/disk/{subdir}/{val}"))
+}
+
+/// Resolve `UUID=`, `LABEL=`, `PARTLABEL=`, or `PARTUUID=` mount sources to a block device path,
+/// checking `/dev/disk/by-*` first and falling back to `blkid -t <SPEC> -o device` on udev-less systems.
+pub fn resolve_mount_source(source: &str) -> String {
+    let Some(by_disk_path) = parse_device_tag_path(source) else {
+        return source.to_string();
+    };
+    if std::path::Path::new(&by_disk_path).exists() {
+        return by_disk_path;
+    }
+    if let Ok(out) = std::process::Command::new("blkid")
+        .args(["-t", source, "-o", "device"])
+        .output()
+        && out.status.success()
+        && let Some(dev) = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+    {
+        return dev.to_string();
+    }
+    by_disk_path
 }
 
 /// Match an fstab filesystem type against a `-t` filter (supports `no<type>` and comma-separated lists).
@@ -769,6 +814,29 @@ proc        /proc        proc      defaults,nosuid,nodev,noexec  0  0
         assert!(!fstab_type_matches("tmpfs", "ext4,vfat"));
         assert!(fstab_type_matches("ext4", "noproc,sysfs"));
         assert!(!fstab_type_matches("proc", "noproc,sysfs"));
+    }
+
+    #[test]
+    fn resolves_uuid_label_and_partlabel_mount_sources() {
+        assert_eq!(
+            parse_device_tag_path("UUID=1234-ABCD").as_deref(),
+            Some("/dev/disk/by-uuid/1234-ABCD")
+        );
+        assert_eq!(
+            parse_device_tag_path("LABEL=\"rustbox-data\"").as_deref(),
+            Some("/dev/disk/by-label/rustbox-data")
+        );
+        assert_eq!(
+            parse_device_tag_path("PARTLABEL=rootfs-a").as_deref(),
+            Some("/dev/disk/by-partlabel/rootfs-a")
+        );
+        assert_eq!(
+            parse_device_tag_path("PARTUUID=abcd-ef01").as_deref(),
+            Some("/dev/disk/by-partuuid/abcd-ef01")
+        );
+        assert_eq!(parse_device_tag_path("LABEL=../escape"), None);
+        assert_eq!(parse_device_tag_path("/dev/vda2"), None);
+        assert_eq!(resolve_mount_source("/dev/vda2"), "/dev/vda2");
     }
 
     #[test]

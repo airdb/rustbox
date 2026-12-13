@@ -7,6 +7,7 @@
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ring::digest;
 use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
@@ -563,6 +564,8 @@ struct ParsedSignature<'a> {
     v4_hashed_prefix: &'a [u8],
     issuer_key_ids: Vec<[u8; 8]>,
     issuer_fingerprints: Vec<[u8; 20]>,
+    creation_time: Option<u32>,
+    expiration_secs: Option<u32>,
     left16: [u8; 2],
     sig_mpis: Vec<&'a [u8]>,
 }
@@ -617,11 +620,23 @@ fn parse_v4_signature_packet(body: &[u8]) -> Result<ParsedSignature<'_>, PgpErro
 
     let mut issuer_key_ids = Vec::new();
     let mut issuer_fingerprints = Vec::new();
-    parse_sig_subpackets(hashed_subpackets, &mut issuer_key_ids, &mut issuer_fingerprints);
+    let mut creation_time = None;
+    let mut expiration_secs = None;
     parse_sig_subpackets(
-        unhashed_subpackets,
+        hashed_subpackets,
+        true,
         &mut issuer_key_ids,
         &mut issuer_fingerprints,
+        &mut creation_time,
+        &mut expiration_secs,
+    );
+    parse_sig_subpackets(
+        unhashed_subpackets,
+        false,
+        &mut issuer_key_ids,
+        &mut issuer_fingerprints,
+        &mut creation_time,
+        &mut expiration_secs,
     );
 
     Ok(ParsedSignature {
@@ -631,6 +646,8 @@ fn parse_v4_signature_packet(body: &[u8]) -> Result<ParsedSignature<'_>, PgpErro
         v4_hashed_prefix,
         issuer_key_ids,
         issuer_fingerprints,
+        creation_time,
+        expiration_secs,
         left16,
         sig_mpis,
     })
@@ -638,8 +655,11 @@ fn parse_v4_signature_packet(body: &[u8]) -> Result<ParsedSignature<'_>, PgpErro
 
 fn parse_sig_subpackets(
     mut input: &[u8],
+    is_hashed: bool,
     key_ids: &mut Vec<[u8; 8]>,
     fingerprints: &mut Vec<[u8; 20]>,
+    creation_time: &mut Option<u32>,
+    expiration_secs: &mut Option<u32>,
 ) {
     while !input.is_empty() {
         let first = input[0];
@@ -668,6 +688,18 @@ fn parse_sig_subpackets(
         input = &input[len..];
 
         match sub_type {
+            // Subpacket 2: Signature Creation Time (4 bytes, hashed only per RFC 4880 §5.2.3.4)
+            2 if is_hashed && payload.len() == 4 => {
+                *creation_time = Some(u32::from_be_bytes([
+                    payload[0], payload[1], payload[2], payload[3],
+                ]));
+            }
+            // Subpacket 3: Signature Expiration Time offset (4 bytes, hashed only per RFC 4880 §5.2.3.10)
+            3 if is_hashed && payload.len() == 4 => {
+                *expiration_secs = Some(u32::from_be_bytes([
+                    payload[0], payload[1], payload[2], payload[3],
+                ]));
+            }
             // Subpacket 16: Issuer Key ID (8 bytes)
             16 if payload.len() == 8 => {
                 let mut id = [0u8; 8];
@@ -683,6 +715,31 @@ fn parse_sig_subpackets(
             _ => {}
         }
     }
+}
+
+/// Minimum plausible wall-clock timestamp (2020-01-01 UTC) used to skip expiration checks
+/// on RTC-less embedded/IoT devices whose clock has not yet been synced via NTP.
+const MIN_PLAUSIBLE_UNIX_TIME: u64 = 1_577_836_800;
+
+fn check_signature_expiration(
+    creation_time: Option<u32>,
+    expiration_secs: Option<u32>,
+    now_unix: u64,
+) -> Result<(), PgpError> {
+    if now_unix < MIN_PLAUSIBLE_UNIX_TIME {
+        return Ok(());
+    }
+    if let (Some(created), Some(exp)) = (creation_time, expiration_secs)
+        && exp > 0
+    {
+        let expires_at = u64::from(created).saturating_add(u64::from(exp));
+        if now_unix > expires_at {
+            return Err(PgpError(format!(
+                "OpenPGP signature expired at unix timestamp {expires_at}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -754,6 +811,16 @@ fn verify_signature_packets(
         for key in candidates {
             match verify_single_signature(signed_bytes, &sig, key) {
                 Ok(()) => {
+                    let now_unix = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    if let Err(e) =
+                        check_signature_expiration(sig.creation_time, sig.expiration_secs, now_unix)
+                    {
+                        last_err = e.0;
+                        continue;
+                    }
                     return Ok(VerifiedSignature {
                         key_id: key.key_id,
                         fingerprint: key.fingerprint,
@@ -932,5 +999,11 @@ jtIczf+KhNkziBcjtHx5LRXSFtuMkg==
 
         // 4. Empty / untrusted keyring MUST fail
         assert!(verify_inrelease(TEST_INRELEASE.as_bytes(), &[]).is_err());
+
+        // 5. Signature expiration check rejects expired timestamps but skips RTC-less 1970 clocks
+        assert!(check_signature_expiration(Some(1_700_000_000), Some(3600), 1_700_001_000).is_ok());
+        assert!(check_signature_expiration(Some(1_700_000_000), Some(3600), 1_700_005_000).is_err());
+        assert!(check_signature_expiration(Some(1_700_000_000), Some(0), 1_900_000_000).is_ok());
+        assert!(check_signature_expiration(Some(1_700_000_000), Some(60), 1_000).is_ok());
     }
 }

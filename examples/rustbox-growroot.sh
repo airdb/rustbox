@@ -20,6 +20,12 @@ if [ -r /proc/mounts ]; then
     done < /proc/mounts
 fi
 [ -n "${ROOT_DEV}" ] && [ -b "${ROOT_DEV}" ] || exit 0
+if command -v readlink >/dev/null 2>&1; then
+    RESOLVED_DEV="$(readlink -f "${ROOT_DEV}" 2>/dev/null || true)"
+    if [ -n "${RESOLVED_DEV}" ] && [ -b "${RESOLVED_DEV}" ]; then
+        ROOT_DEV="${RESOLVED_DEV}"
+    fi
+fi
 
 DEV_NAME="${ROOT_DEV#/dev/}"
 

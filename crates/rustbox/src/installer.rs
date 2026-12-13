@@ -28,22 +28,28 @@ pub fn print_list(applets: &[Applet], full_paths: bool) -> i32 {
     0
 }
 
-/// Install symlinks (`-s`) or hardlinks for every applet under `DIR` (default `/`),
-/// following BusyBox's `bin/`, `sbin/`, `usr/bin/`, `usr/sbin/` layout.
+/// Install symlinks (`-s`, optionally `--relative`) or hardlinks for every applet under
+/// `DIR` (default `/`), following BusyBox's `bin/`, `sbin/`, `usr/bin/`, `usr/sbin/` layout.
 pub fn install_links(applets: &[Applet], args: &[OsString]) -> i32 {
     let mut symlink = false;
+    let mut relative = false;
     let mut target_root: Option<PathBuf> = None;
 
     for arg in args {
         let s = arg.to_string_lossy();
         match s.as_ref() {
             "-s" => symlink = true,
+            "-r" | "--relative" => {
+                symlink = true;
+                relative = true;
+            }
             "-h" | "--help" => {
                 println!(
-                    "Usage: rustbox --install [-s] [DIR]\n\
+                    "Usage: rustbox --install [-s] [--relative] [DIR]\n\
                      \n\
                      Install links for all RustBox applets into DIR (default: /).\n\
-                     \x20 -s    Create symbolic links instead of hard links"
+                     \x20 -s             Create symbolic links instead of hard links\n\
+                     \x20 -r, --relative Create portable relative symlinks to bin/rustbox (implies -s)"
                 );
                 return 0;
             }
@@ -62,11 +68,15 @@ pub fn install_links(applets: &[Applet], args: &[OsString]) -> i32 {
     }
 
     let root = target_root.unwrap_or_else(|| PathBuf::from("/"));
-    let exe = match std::env::current_exe().and_then(fs::canonicalize) {
-        Ok(p) => p,
-        Err(err) => {
-            eprintln!("rustbox: cannot resolve current executable path: {err}");
-            return 1;
+    let exe = if relative {
+        std::env::current_exe().and_then(fs::canonicalize).ok()
+    } else {
+        match std::env::current_exe().and_then(fs::canonicalize) {
+            Ok(p) => Some(p),
+            Err(err) => {
+                eprintln!("rustbox: cannot resolve current executable path: {err}");
+                return 1;
+            }
         }
     };
 
@@ -87,15 +97,21 @@ pub fn install_links(applets: &[Applet], args: &[OsString]) -> i32 {
         }
 
         let link_path = dir.join(applet.name);
-        if link_path == exe {
+        if exe.as_ref().is_some_and(|e| *e == link_path) {
             continue;
         }
 
-        if let Err(err) = create_link(&exe, &link_path, symlink) {
+        let link_target: PathBuf = if relative {
+            PathBuf::from(applet.install_dir.relative_rustbox_target())
+        } else {
+            exe.clone().expect("exe resolved for non-relative install")
+        };
+
+        if let Err(err) = create_link(&link_target, &link_path, symlink) {
             eprintln!(
                 "rustbox: failed to link '{}' -> '{}': {err}",
                 link_path.display(),
-                exe.display()
+                link_target.display()
             );
             errors += 1;
         } else {

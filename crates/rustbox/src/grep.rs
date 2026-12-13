@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use regex::{Regex, RegexBuilder};
@@ -34,6 +35,7 @@ struct GrepOptions {
     with_filename: bool,
     no_messages: bool,
     recursive: bool,
+    dereference_recursive: bool,
     max_count: Option<usize>,
     patterns: Vec<String>,
     files: Vec<String>,
@@ -94,7 +96,11 @@ fn run_grep(args: Vec<OsString>, default_mode: RegexMode) -> i32 {
                 "--no-filename" => opts.no_filename = true,
                 "--with-filename" => opts.with_filename = true,
                 "--no-messages" => opts.no_messages = true,
-                "--recursive" | "--dereference-recursive" => opts.recursive = true,
+                "--recursive" => opts.recursive = true,
+                "--dereference-recursive" => {
+                    opts.recursive = true;
+                    opts.dereference_recursive = true;
+                }
                 "--text" | "--binary-files=text" | "--color" => {}
                 opt if opt.starts_with("--color=") => {}
                 opt if opt.starts_with("--regexp=") => {
@@ -144,7 +150,11 @@ fn run_grep(args: Vec<OsString>, default_mode: RegexMode) -> i32 {
                     'h' => opts.no_filename = true,
                     'H' => opts.with_filename = true,
                     's' => opts.no_messages = true,
-                    'r' | 'R' => opts.recursive = true,
+                    'r' => opts.recursive = true,
+                    'R' => {
+                        opts.recursive = true;
+                        opts.dereference_recursive = true;
+                    }
                     'a' => {}
                     'e' => {
                         let rest: String = chars[idx + 1..].iter().collect();
@@ -228,7 +238,13 @@ fn run_grep(args: Vec<OsString>, default_mode: RegexMode) -> i32 {
     let mut targets: Vec<Option<PathBuf>> = Vec::new();
     if opts.files.is_empty() {
         if opts.recursive {
-            collect_recursive(Path::new("."), &mut targets);
+            let mut ancestors = Vec::new();
+            collect_recursive(
+                Path::new("."),
+                opts.dereference_recursive,
+                &mut ancestors,
+                &mut targets,
+            );
         } else {
             targets.push(None); // stdin
         }
@@ -239,7 +255,13 @@ fn run_grep(args: Vec<OsString>, default_mode: RegexMode) -> i32 {
             } else {
                 let p = PathBuf::from(f);
                 if opts.recursive && p.is_dir() {
-                    collect_recursive(&p, &mut targets);
+                    let mut ancestors = Vec::new();
+                    collect_recursive(
+                        &p,
+                        opts.dereference_recursive,
+                        &mut ancestors,
+                        &mut targets,
+                    );
                 } else {
                     targets.push(Some(p));
                 }
@@ -464,24 +486,53 @@ pub(crate) fn bre_to_ere(pat: &str) -> String {
     let mut out = String::with_capacity(pat.len() + 8);
     let chars: Vec<char> = pat.chars().collect();
     let mut i = 0usize;
-    let mut in_bracket = false;
 
     while i < chars.len() {
         let ch = chars[i];
-        if in_bracket {
-            out.push(ch);
-            if ch == ']' {
-                in_bracket = false;
-            }
-            i += 1;
-            continue;
-        }
-
         match ch {
             '[' => {
-                in_bracket = true;
+                // Copy a full POSIX bracket expression verbatim, respecting:
+                // - leading `^` negation
+                // - literal `]` immediately after `[` or `[^`
+                // - nested POSIX classes `[:...:]`, `[....]`, `[=...=]`
                 out.push('[');
                 i += 1;
+                if i < chars.len() && chars[i] == '^' {
+                    out.push('^');
+                    i += 1;
+                }
+                if i < chars.len() && chars[i] == ']' {
+                    out.push(']');
+                    i += 1;
+                }
+                while i < chars.len() {
+                    let c = chars[i];
+                    if c == '['
+                        && i + 1 < chars.len()
+                        && matches!(chars[i + 1], ':' | '.' | '=')
+                    {
+                        let kind = chars[i + 1];
+                        out.push('[');
+                        out.push(kind);
+                        i += 2;
+                        while i < chars.len() {
+                            if chars[i] == kind && i + 1 < chars.len() && chars[i + 1] == ']' {
+                                out.push(kind);
+                                out.push(']');
+                                i += 2;
+                                break;
+                            }
+                            out.push(chars[i]);
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    out.push(c);
+                    i += 1;
+                    if c == ']' {
+                        break;
+                    }
+                }
             }
             '\\' => {
                 if i + 1 < chars.len() {
@@ -524,19 +575,43 @@ fn load_pattern_file(path: &str, patterns: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
-fn collect_recursive(dir: &Path, out: &mut Vec<Option<PathBuf>>) {
+fn collect_recursive(
+    dir: &Path,
+    follow_symlinks: bool,
+    ancestors: &mut Vec<(u64, u64)>,
+    out: &mut Vec<Option<PathBuf>>,
+) {
+    let Ok(dir_meta) = fs::metadata(dir) else {
+        return;
+    };
+    let dir_id = (dir_meta.dev(), dir_meta.ino());
+    if ancestors.contains(&dir_id) {
+        return;
+    }
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
+
+    ancestors.push(dir_id);
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        if p.is_dir() {
-            collect_recursive(&p, out);
+        let meta = if follow_symlinks {
+            fs::metadata(&p)
         } else {
+            fs::symlink_metadata(&p)
+        };
+        let Ok(meta) = meta else {
+            continue;
+        };
+        let ft = meta.file_type();
+        if ft.is_dir() {
+            collect_recursive(&p, follow_symlinks, ancestors, out);
+        } else if ft.is_file() {
             out.push(Some(p));
         }
     }
+    ancestors.pop();
 }
 
 fn print_usage(prog: &str) {
@@ -573,6 +648,40 @@ mod tests {
         assert_eq!(bre_to_ere(r"foo\|bar"), "foo|bar");
         assert_eq!(bre_to_ere(r"\(abc\)\+"), "(abc)+");
         assert_eq!(bre_to_ere("a+b(c)"), r"a\+b\(c\)");
+        // POSIX character classes and leading `]` inside bracket expressions must stay intact.
+        assert_eq!(bre_to_ere(r"[[:space:]]\+"), "[[:space:]]+");
+        assert_eq!(bre_to_ere(r"[]a]\+\(x\)"), "[]a]+(x)");
+        assert_eq!(bre_to_ere(r"[^]a]\+"), "[^]a]+");
+        assert_eq!(bre_to_ere(r"[[:alpha:]][[:digit:]]\+"), "[[:alpha:]][[:digit:]]+");
+    }
+
+    #[test]
+    fn recursive_collect_respects_symlink_mode_and_breaks_loops() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rustbox-grep-rec-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(tmp.join("sub")).unwrap();
+        fs::write(tmp.join("sub/hello.txt"), "hello\n").unwrap();
+        std::os::unix::fs::symlink("..", tmp.join("sub/loop")).unwrap();
+
+        // `-r` does not follow directory symlinks.
+        let mut files_r = Vec::new();
+        let mut anc_r = Vec::new();
+        collect_recursive(&tmp, false, &mut anc_r, &mut files_r);
+        assert_eq!(files_r.len(), 1);
+
+        // `-R` follows symlinks but detects the ancestor loop cleanly without infinite recursion.
+        let mut files_cap_r = Vec::new();
+        let mut anc_cap_r = Vec::new();
+        collect_recursive(&tmp, true, &mut anc_cap_r, &mut files_cap_r);
+        assert_eq!(files_cap_r.len(), 1);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

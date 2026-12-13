@@ -89,20 +89,38 @@ cmd_wifi_connect() {
         exit 1
     fi
 
+    # Reject newlines/control characters that could inject arbitrary wpa_supplicant directives.
+    case "${ssid}${psk}" in
+        *"$(printf '\n')"*|*"$(printf '\r')"*)
+            echo "rustbox-hw: ERROR: SSID and PSK must not contain newline characters" >&2
+            exit 1
+            ;;
+    esac
+
+    escape_wpa_str() {
+        printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+    }
+    esc_ssid="$(escape_wpa_str "${ssid}")"
+    esc_psk="$(escape_wpa_str "${psk}")"
+
     mkdir -p /etc/wpa_supplicant
     conf="/etc/wpa_supplicant/wpa_supplicant.conf"
-    {
-        echo "ctrl_interface=/run/wpa_supplicant"
-        echo "update_config=1"
-        echo "network={"
-        printf '    ssid="%s"\n' "${ssid}"
-        if [ -n "${psk}" ]; then
-            printf '    psk="%s"\n' "${psk}"
-        else
-            echo "    key_mgmt=NONE"
-        fi
-        echo "}"
-    } > "${conf}"
+    # Create config with 0600 permissions from the start (avoid temporary world-readable window).
+    (
+        umask 077
+        {
+            echo "ctrl_interface=/run/wpa_supplicant"
+            echo "update_config=1"
+            echo "network={"
+            printf '    ssid="%s"\n' "${esc_ssid}"
+            if [ -n "${psk}" ]; then
+                printf '    psk="%s"\n' "${esc_psk}"
+            else
+                echo "    key_mgmt=NONE"
+            fi
+            echo "}"
+        } > "${conf}"
+    )
     chmod 0600 "${conf}"
 
     ip link set "${iface}" up 2>/dev/null || true

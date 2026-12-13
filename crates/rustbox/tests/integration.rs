@@ -188,6 +188,30 @@ fn coreutils_subcommand_and_symlink_dispatch() {
         .output()
         .expect("run symlinked echo");
     assert!(echo_out.status.success());
+
+    // Portable relative symlink mode (`--install -s --relative`)
+    let rel_rootfs = tmp.join("rel-rootfs");
+    let rel_install = Command::new(rustbox_bin())
+        .args(["--install", "-s", "--relative", rel_rootfs.to_str().unwrap()])
+        .output()
+        .expect("run rustbox --install -s --relative");
+    assert!(rel_install.status.success());
+    assert_eq!(
+        fs::read_link(rel_rootfs.join("bin/sh")).unwrap(),
+        PathBuf::from("rustbox")
+    );
+    assert_eq!(
+        fs::read_link(rel_rootfs.join("sbin/init")).unwrap(),
+        PathBuf::from("../bin/rustbox")
+    );
+    assert_eq!(
+        fs::read_link(rel_rootfs.join("usr/bin/wc")).unwrap(),
+        PathBuf::from("../../bin/rustbox")
+    );
+    assert_eq!(
+        fs::read_link(rel_rootfs.join("linuxrc")).unwrap(),
+        PathBuf::from("bin/rustbox")
+    );
     assert_eq!(String::from_utf8_lossy(&echo_out.stdout).trim(), "symlink-ok");
 
     let _ = fs::remove_dir_all(&tmp);

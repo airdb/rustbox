@@ -57,16 +57,7 @@ RUN set -eux; \
     touch /rootfs/var/lib/dpkg/status; \
     cp /src/rustbox-static /rootfs/bin/rustbox; \
     chmod 0755 /rootfs/bin/rustbox; \
-    for rel in $(/rootfs/bin/rustbox --list-full); do \
-        case "$rel" in \
-            bin/*)      target="rustbox" ;; \
-            sbin/*)     target="../bin/rustbox" ;; \
-            usr/bin/*)  target="../../bin/rustbox" ;; \
-            usr/sbin/*) target="../../bin/rustbox" ;; \
-            *)          target="bin/rustbox" ;; \
-        esac; \
-        ln -sf "$target" "/rootfs/$rel"; \
-    done; \
+    /rootfs/bin/rustbox --install -s --relative /rootfs; \
     cp /src/examples/inittab.docker /rootfs/etc/inittab; \
     cp /src/examples/sources.list /rootfs/etc/apt/sources.list; \
     cp /src/examples/issue /rootfs/etc/issue; \

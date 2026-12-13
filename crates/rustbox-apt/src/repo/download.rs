@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
@@ -193,16 +194,27 @@ pub(super) fn http_download_to_file_with_retry(
 pub(super) struct ReleaseInfo {
     pub(super) sha256: BTreeMap<String, String>,
     pub(super) acquire_by_hash: bool,
+    pub(super) valid_until_unix: Option<i64>,
+    pub(super) valid_until_raw: Option<String>,
 }
 
 pub(super) fn parse_release_info(release_text: &str) -> ReleaseInfo {
     let mut sha256 = BTreeMap::new();
     let mut acquire_by_hash = false;
+    let mut valid_until_unix = None;
+    let mut valid_until_raw = None;
     for stanza in parse_stanzas(release_text) {
         if let Some(v) = stanza.get("Acquire-By-Hash")
             && v.trim().eq_ignore_ascii_case("yes")
         {
             acquire_by_hash = true;
+        }
+        if let Some(v) = stanza.get("Valid-Until") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                valid_until_raw = Some(trimmed.to_string());
+                valid_until_unix = parse_rfc2822_utc(trimmed);
+            }
         }
         if let Some(sha_block) = stanza.get("SHA256") {
             for line in sha_block.lines() {
@@ -216,7 +228,107 @@ pub(super) fn parse_release_info(release_text: &str) -> ReleaseInfo {
     ReleaseInfo {
         sha256,
         acquire_by_hash,
+        valid_until_unix,
+        valid_until_raw,
     }
+}
+
+/// Minimum plausible wall-clock timestamp (2020-01-01 UTC) so RTC-less IoT boards with
+/// unsynced 1970 clocks are not blocked before NTP sync.
+const MIN_PLAUSIBLE_UNIX_TIME: i64 = 1_577_836_800;
+
+/// Reject a repository `Release` whose `Valid-Until:` timestamp has passed (replay defense).
+pub(super) fn check_release_valid_until(info: &ReleaseInfo, dist_base: &str) -> io::Result<()> {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    check_release_valid_until_at(info, dist_base, now_unix)
+}
+
+fn check_release_valid_until_at(
+    info: &ReleaseInfo,
+    dist_base: &str,
+    now_unix: i64,
+) -> io::Result<()> {
+    if now_unix < MIN_PLAUSIBLE_UNIX_TIME {
+        return Ok(());
+    }
+    if let Some(valid_until) = info.valid_until_unix
+        && now_unix > valid_until
+    {
+        let label = info
+            .valid_until_raw
+            .as_deref()
+            .unwrap_or("<unknown>");
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Release file for '{dist_base}' is expired (Valid-Until: {label})"),
+        ));
+    }
+    Ok(())
+}
+
+/// Parse an RFC 2822 / IMF-fixdate timestamp used in Debian `Release` headers, e.g.
+/// `Mon, 23 Dec 2026 08:15:30 UTC` or `Tue, 14 Jan 2025 12:00:00 +0000`.
+pub(super) fn parse_rfc2822_utc(raw: &str) -> Option<i64> {
+    let after_dow = match raw.split_once(',') {
+        Some((_, rest)) => rest.trim(),
+        None => raw.trim(),
+    };
+    let parts: Vec<&str> = after_dow.split_whitespace().collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let day: i64 = parts[0].parse().ok()?;
+    let month: i64 = match parts[1].to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[2].parse().ok()?;
+    let time_parts: Vec<&str> = parts[3].split(':').collect();
+    if time_parts.len() != 3 {
+        return None;
+    }
+    let hour: i64 = time_parts[0].parse().ok()?;
+    let min: i64 = time_parts[1].parse().ok()?;
+    let sec: i64 = time_parts[2].parse().ok()?;
+    if !(1..=31).contains(&day) || !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=60).contains(&sec) {
+        return None;
+    }
+
+    let tz_offset_secs: i64 = match parts.get(4).copied() {
+        None | Some("UTC" | "GMT" | "UT" | "Z") => 0,
+        Some(tz) if tz.len() == 5 && (tz.starts_with('+') || tz.starts_with('-')) => {
+            let sign = if tz.starts_with('-') { -1 } else { 1 };
+            let hh: i64 = tz[1..3].parse().ok()?;
+            let mm: i64 = tz[3..5].parse().ok()?;
+            sign * (hh * 3600 + mm * 60)
+        }
+        _ => 0,
+    };
+
+    // Howard Hinnant's civil-from-days inverse algorithm (Gregorian calendar -> days since 1970-01-01).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+
+    Some(days * 86_400 + hour * 3600 + min * 60 + sec - tz_offset_secs)
 }
 
 pub(super) fn by_hash_rel_path(rel_path: &str, sha256: &str) -> Option<String> {
@@ -272,17 +384,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_release_acquire_by_hash_and_sha256() {
+    fn parses_release_acquire_by_hash_sha256_and_valid_until() {
         let sample = "\
 Origin: Debian
 Suite: stable
 Codename: bookworm
+Valid-Until: Thu, 01 Jan 2026 00:00:00 UTC
 Acquire-By-Hash: yes
 SHA256:
  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef 8689464 main/binary-arm64/Packages.xz
 ";
         let info = parse_release_info(sample);
         assert!(info.acquire_by_hash);
+        assert_eq!(info.valid_until_unix, Some(1_767_225_600));
+        assert!(check_release_valid_until_at(&info, "https://example/dists/bookworm", 1_767_225_599).is_ok());
+        assert!(check_release_valid_until_at(&info, "https://example/dists/bookworm", 1_767_225_601).is_err());
+        assert_eq!(parse_rfc2822_utc("Thu, 01 Jan 1970 00:00:00 UTC"), Some(0));
+        assert_eq!(parse_rfc2822_utc("Thu, 01 Jan 1970 02:00:00 +0200"), Some(0));
         let hash = info
             .sha256
             .get("main/binary-arm64/Packages.xz")

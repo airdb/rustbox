@@ -27,8 +27,8 @@ pub use index::{
 };
 
 use download::{
-    by_hash_rel_path, decompress_file_to_writer, http_download_to_file_with_retry, http_get_bytes,
-    is_local_fs_error, parse_release_info,
+    ReleaseInfo, by_hash_rel_path, check_release_valid_until, decompress_file_to_writer,
+    http_download_to_file_with_retry, http_get_bytes, is_local_fs_error, parse_release_info,
 };
 
 /// Metadata for a single installable package from APT `Packages` indices.
@@ -167,11 +167,14 @@ fn update_flat_source(
     ))
 }
 
-fn update_dist_source(
+/// Fetch and verify `InRelease` (or `Release` + `Release.gpg`) for a dist source,
+/// checking OpenPGP signatures (when trusted keys are present or required) and `Valid-Until`.
+fn fetch_verified_release(
     config: &AptConfig,
     agent: &ureq::Agent,
     source: &SourceEntry,
-) -> io::Result<usize> {
+    log_get: bool,
+) -> io::Result<ReleaseInfo> {
     let dist_base = format!("{}/dists/{}", source.uri, source.suite);
 
     // Load trusted OpenPGP keyring (if present or explicitly required via `[signed-by=...]` / `RUSTBOX_APT_REQUIRE_PGP=1`).
@@ -188,7 +191,14 @@ fn update_dist_source(
                 ),
             ));
         }
-        if keys.is_empty() { None } else { Some(keys) }
+        if keys.is_empty() {
+            eprintln!(
+                "W: No trusted OpenPGP keyring found for '{dist_base}'; proceeding without signature verification (install debian-archive-keyring or set RUSTBOX_APT_REQUIRE_PGP=1)."
+            );
+            None
+        } else {
+            Some(keys)
+        }
     };
 
     // Try `InRelease` first, fall back to `Release` (+ `Release.gpg` when verifying).
@@ -210,7 +220,9 @@ fn update_dist_source(
                     );
                 }
             }
-            println!("Get: {dist_base}/InRelease");
+            if log_get {
+                println!("Get: {dist_base}/InRelease");
+            }
             strip_pgp_clearsign(&String::from_utf8_lossy(&bytes))
         }
         Err(_) => {
@@ -236,12 +248,27 @@ fn update_dist_source(
                     println!("Verified: {rel_url} (OpenPGP key {})", verified.key_id_hex());
                 }
             }
-            println!("Get: {rel_url}");
+            if log_get {
+                println!("Get: {rel_url}");
+            }
             String::from_utf8_lossy(&bytes).into_owned()
         }
     };
 
     let release_info = parse_release_info(&release_text);
+    if !config.allow_unauthenticated && !source.trusted {
+        check_release_valid_until(&release_info, &dist_base)?;
+    }
+    Ok(release_info)
+}
+
+fn update_dist_source(
+    config: &AptConfig,
+    agent: &ureq::Agent,
+    source: &SourceEntry,
+) -> io::Result<usize> {
+    let dist_base = format!("{}/dists/{}", source.uri, source.suite);
+    let release_info = fetch_verified_release(config, agent, source, true)?;
     let release_hashes = &release_info.sha256;
     let mut fetched = 0usize;
 

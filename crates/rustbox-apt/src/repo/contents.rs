@@ -9,13 +9,13 @@ use flate2::read::GzDecoder;
 
 use crate::config::AptConfig;
 use crate::db::DpkgDb;
-use crate::deb822::strip_pgp_clearsign;
 use crate::sources::{load_sources, sanitize_contents_name};
 
 use super::download::{
     TempFileGuard, by_hash_rel_path, decompress_file_to_writer, format_size,
-    http_download_to_file_with_retry, http_get_bytes, is_local_fs_error, parse_release_info,
+    http_download_to_file_with_retry, is_local_fs_error,
 };
+use super::fetch_verified_release;
 
 /// A single package/file match returned by `apt search --bin` or `apt search --file`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,14 +161,18 @@ pub fn update_contents_filtered(config: &AptConfig, include_all: bool) -> io::Re
             continue;
         }
         let dist_base = format!("{}/dists/{}", source.uri, source.suite);
-        let release_text = match http_get_bytes(&agent, &format!("{dist_base}/InRelease")) {
-            Ok(bytes) => strip_pgp_clearsign(&String::from_utf8_lossy(&bytes)),
-            Err(_) => match http_get_bytes(&agent, &format!("{dist_base}/Release")) {
-                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                Err(_) => continue,
-            },
+        let release_info = match fetch_verified_release(config, &agent, source, false) {
+            Ok(info) => info,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Err(e);
+            }
+            Err(_) => continue,
         };
-        let release_info = parse_release_info(&release_text);
         let release_hashes = &release_info.sha256;
 
         // Build candidate relative paths for component-level and suite-level Contents files.
