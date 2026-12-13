@@ -92,6 +92,25 @@ fn tar_extract_blocks_dotdot_and_symlink_slip() {
         "tar symlink-slip wrote outside target directory!"
     );
 
+    // 3. Archive with symlink `link2 -> <outside>` followed by hardlink `loot.txt -> link2/secret.txt`
+    //    must fail and never create a hardlink to a file outside `dst`.
+    fs::write(outside.join("secret.txt"), b"secret").unwrap();
+    let mut tar3 = raw_tar_entry("link2", b'2', outside.to_str().unwrap(), b"");
+    tar3.extend_from_slice(&raw_tar_entry("loot.txt", b'1', "link2/secret.txt", b""));
+    tar3.extend_from_slice(&[0u8; 1024]);
+    let tar3_path = tmp.join("hardlink-escape.tar");
+    fs::write(&tar3_path, tar3).unwrap();
+
+    let out3 = Command::new(rustbox_bin())
+        .args(["tar", "-xf", tar3_path.to_str().unwrap(), "-C", dst.to_str().unwrap()])
+        .output()
+        .expect("run rustbox tar hardlink escape");
+    assert!(!out3.status.success(), "tar must reject hardlink-via-symlink escape");
+    assert!(
+        !dst.join("loot.txt").exists(),
+        "tar hardlink-via-symlink linked outside target directory!"
+    );
+
     let _ = fs::remove_dir_all(&tmp);
 }
 

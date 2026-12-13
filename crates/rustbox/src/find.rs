@@ -46,6 +46,8 @@ enum Expr {
 struct FindOpts {
     roots: Vec<PathBuf>,
     follow_symlinks: bool,
+    depth_first: bool,
+    same_filesystem: bool,
     maxdepth: Option<usize>,
     mindepth: usize,
     expr: Expr,
@@ -95,7 +97,8 @@ pub fn find_main(args: Vec<OsString>) -> i32 {
     let mut out = io::BufWriter::new(stdout.lock());
 
     for root in &opts.roots {
-        walk_find(root, 0, &opts, &mut state, &mut out);
+        let mut ancestors = Vec::new();
+        walk_find(root, 0, None, &mut ancestors, &opts, &mut state, &mut out);
     }
 
     // Flush any deferred `-exec ... +` batches.
@@ -145,6 +148,8 @@ fn parse_find_args(args: &[String]) -> Result<FindOpts, String> {
 
     let mut maxdepth = None;
     let mut mindepth = 0usize;
+    let mut depth_first = false;
+    let mut same_filesystem = false;
     let mut has_action = false;
 
     let mut parser = ExprParser {
@@ -152,6 +157,8 @@ fn parse_find_args(args: &[String]) -> Result<FindOpts, String> {
         pos: 0,
         maxdepth: &mut maxdepth,
         mindepth: &mut mindepth,
+        depth_first: &mut depth_first,
+        same_filesystem: &mut same_filesystem,
         has_action: &mut has_action,
     };
 
@@ -168,6 +175,8 @@ fn parse_find_args(args: &[String]) -> Result<FindOpts, String> {
     Ok(FindOpts {
         roots,
         follow_symlinks,
+        depth_first,
+        same_filesystem,
         maxdepth,
         mindepth,
         expr,
@@ -180,6 +189,8 @@ struct ExprParser<'a> {
     pos: usize,
     maxdepth: &'a mut Option<usize>,
     mindepth: &'a mut usize,
+    depth_first: &'a mut bool,
+    same_filesystem: &'a mut bool,
     has_action: &'a mut bool,
 }
 
@@ -240,7 +251,15 @@ impl<'a> ExprParser<'a> {
                 }
                 Ok(e)
             }
-            "-true" | "-xdev" | "-mount" | "-depth" => Ok(Expr::True),
+            "-true" => Ok(Expr::True),
+            "-xdev" | "-mount" => {
+                *self.same_filesystem = true;
+                Ok(Expr::True)
+            }
+            "-depth" => {
+                *self.depth_first = true;
+                Ok(Expr::True)
+            }
             "-false" => Ok(Expr::False),
             "-maxdepth" => {
                 let v = self.next().ok_or("missing argument to '-maxdepth'")?;
@@ -317,6 +336,9 @@ impl<'a> ExprParser<'a> {
                 Ok(Expr::Print { nul: true })
             }
             "-delete" => {
+                // POSIX/GNU `find`: `-delete` implies `-depth` (post-order) so non-empty
+                // directory trees are removed bottom-up.
+                *self.depth_first = true;
                 *self.has_action = true;
                 Ok(Expr::Delete)
             }
@@ -391,6 +413,8 @@ fn parse_perm_spec(spec: &str) -> Result<PermMode, String> {
 fn walk_find<W: Write>(
     path: &Path,
     depth: usize,
+    root_dev: Option<u64>,
+    ancestors: &mut Vec<(u64, u64)>,
     opts: &FindOpts,
     state: &mut FindState,
     out: &mut W,
@@ -410,22 +434,52 @@ fn walk_find<W: Write>(
         }
     };
 
+    let cur_dev = meta.dev();
+    let effective_root_dev = root_dev.unwrap_or(cur_dev);
+    let crossed_fs = opts.same_filesystem && root_dev.is_some_and(|d| d != cur_dev);
     let is_dir = meta.file_type().is_dir();
 
-    if depth >= opts.mindepth {
-        let matched = eval_expr(&opts.expr, path, &meta, state, out);
-        if matched && !opts.has_action {
-            let _ = writeln!(out, "{}", path.display());
-        }
+    // Detect directory symlink loops (e.g. `find -L` hitting `link -> ..`) using `(dev, ino)`.
+    let dir_id = (cur_dev, meta.ino());
+    if is_dir && ancestors.contains(&dir_id) {
+        eprintln!(
+            "find: File system loop detected; '{}' is part of the same file system loop",
+            path.display()
+        );
+        state.exit_code = 1;
+        return;
     }
 
-    if is_dir && opts.maxdepth.is_none_or(|max| depth < max) {
+    let eval_current = |state: &mut FindState, out: &mut W| {
+        if depth >= opts.mindepth {
+            let matched = eval_expr(&opts.expr, path, &meta, state, out);
+            if matched && !opts.has_action {
+                let _ = writeln!(out, "{}", path.display());
+            }
+        }
+    };
+
+    if !opts.depth_first {
+        eval_current(state, out);
+    }
+
+    if is_dir && !crossed_fs && opts.maxdepth.is_none_or(|max| depth < max) {
+        ancestors.push(dir_id);
         match fs::read_dir(path) {
             Ok(rd) => {
-                let mut children: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|d| d.path())).collect();
+                let mut children: Vec<PathBuf> =
+                    rd.filter_map(|e| e.ok().map(|d| d.path())).collect();
                 children.sort();
                 for child in children {
-                    walk_find(&child, depth + 1, opts, state, out);
+                    walk_find(
+                        &child,
+                        depth + 1,
+                        Some(effective_root_dev),
+                        ancestors,
+                        opts,
+                        state,
+                        out,
+                    );
                 }
             }
             Err(e) => {
@@ -433,6 +487,11 @@ fn walk_find<W: Write>(
                 state.exit_code = 1;
             }
         }
+        ancestors.pop();
+    }
+
+    if opts.depth_first {
+        eval_current(state, out);
     }
 }
 
@@ -981,7 +1040,16 @@ mod tests {
             batches: Vec::new(),
         };
         let mut buf = Vec::new();
-        walk_find(&opts.roots[0], 0, &opts, &mut state, &mut buf);
+        let mut ancestors = Vec::new();
+        walk_find(
+            &opts.roots[0],
+            0,
+            None,
+            &mut ancestors,
+            &opts,
+            &mut state,
+            &mut buf,
+        );
         assert_eq!(state.exit_code, 0);
         let output = String::from_utf8(buf).unwrap();
         assert!(output.contains("one.crt"));
@@ -989,6 +1057,106 @@ mod tests {
         assert!(!output.contains("root.txt"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn find_handles_symlink_loops_depth_order_xdev_and_delete_tree() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rustbox-find-adv-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(tmp.join("sub/nested")).unwrap();
+        fs::write(tmp.join("sub/nested/leaf.txt"), "leaf").unwrap();
+        std::os::unix::fs::symlink("..", tmp.join("sub/loop")).unwrap();
+
+        // 1. `-L` must detect the symlink loop instead of recursing forever.
+        let loop_opts = parse_find_args(&[
+            "-L".to_string(),
+            tmp.to_string_lossy().into_owned(),
+            "-xdev".to_string(),
+        ])
+        .unwrap();
+        assert!(loop_opts.follow_symlinks);
+        assert!(loop_opts.same_filesystem);
+        let mut state = FindState {
+            exit_code: 0,
+            batches: Vec::new(),
+        };
+        let mut buf = Vec::new();
+        let mut ancestors = Vec::new();
+        walk_find(
+            &loop_opts.roots[0],
+            0,
+            None,
+            &mut ancestors,
+            &loop_opts,
+            &mut state,
+            &mut buf,
+        );
+        assert_eq!(state.exit_code, 1, "expected loop detection to set exit_code=1");
+        let loop_out = String::from_utf8(buf).unwrap();
+        assert!(loop_out.contains("leaf.txt"));
+
+        // 2. `-depth` prints children before parent directories.
+        let depth_opts = parse_find_args(&[
+            tmp.join("sub").to_string_lossy().into_owned(),
+            "-depth".to_string(),
+        ])
+        .unwrap();
+        assert!(depth_opts.depth_first);
+        let mut depth_state = FindState {
+            exit_code: 0,
+            batches: Vec::new(),
+        };
+        let mut depth_buf = Vec::new();
+        let mut depth_anc = Vec::new();
+        walk_find(
+            &depth_opts.roots[0],
+            0,
+            None,
+            &mut depth_anc,
+            &depth_opts,
+            &mut depth_state,
+            &mut depth_buf,
+        );
+        assert_eq!(depth_state.exit_code, 0);
+        let depth_lines: Vec<String> = String::from_utf8(depth_buf)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let leaf_pos = depth_lines.iter().position(|l| l.ends_with("leaf.txt")).unwrap();
+        let nested_pos = depth_lines.iter().position(|l| l.ends_with("nested")).unwrap();
+        assert!(leaf_pos < nested_pos, "expected post-order with -depth: {depth_lines:?}");
+
+        // 3. `-delete` implies `-depth` and cleanly removes a non-empty directory tree.
+        let del_opts = parse_find_args(&[
+            tmp.to_string_lossy().into_owned(),
+            "-delete".to_string(),
+        ])
+        .unwrap();
+        assert!(del_opts.depth_first);
+        let mut del_state = FindState {
+            exit_code: 0,
+            batches: Vec::new(),
+        };
+        let mut del_buf = Vec::new();
+        let mut del_anc = Vec::new();
+        walk_find(
+            &del_opts.roots[0],
+            0,
+            None,
+            &mut del_anc,
+            &del_opts,
+            &mut del_state,
+            &mut del_buf,
+        );
+        assert_eq!(del_state.exit_code, 0);
+        assert!(!tmp.exists(), "expected find -delete to remove entire directory tree");
     }
 
     #[test]

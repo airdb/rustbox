@@ -4,10 +4,12 @@
 //! line/regex/range/negated addresses, and core commands (`s`, `d`, `p`, `q`, `=`,
 //! `a`, `i`, `c`, `y`, `N`, `{ ... }`).
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::{Regex, RegexBuilder};
 
@@ -198,21 +200,13 @@ pub fn sed_main(args: Vec<OsString>) -> i32 {
         return 0;
     }
 
-    let mut all_lines = Vec::new();
+    let mut readers: VecDeque<Box<dyn BufRead>> = VecDeque::new();
     if files.is_empty() {
-        let stdin = io::stdin();
-        if let Err(err) = read_all_lines(BufReader::new(stdin.lock()), &mut all_lines) {
-            eprintln!("sed: stdin: {err}");
-            return 1;
-        }
+        readers.push_back(Box::new(BufReader::new(io::stdin())));
     } else {
         for f in &files {
             if f == "-" {
-                let stdin = io::stdin();
-                if let Err(err) = read_all_lines(BufReader::new(stdin.lock()), &mut all_lines) {
-                    eprintln!("sed: stdin: {err}");
-                    return 1;
-                }
+                readers.push_back(Box::new(BufReader::new(io::stdin())));
             } else {
                 let file = match File::open(f) {
                     Ok(fh) => fh,
@@ -221,17 +215,15 @@ pub fn sed_main(args: Vec<OsString>) -> i32 {
                         return 2;
                     }
                 };
-                if let Err(err) = read_all_lines(BufReader::new(file), &mut all_lines) {
-                    eprintln!("sed: {f}: {err}");
-                    return 2;
-                }
+                readers.push_back(Box::new(BufReader::with_capacity(64 * 1024, file)));
             }
         }
     }
 
+    let mut stream = LineStream::new(readers);
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    if let Err(err) = run_rules_on_lines(&all_lines, &rules, suppress_default, &mut out)
+    if let Err(err) = run_rules_streaming(&mut stream, &rules, suppress_default, &mut out, true)
         && err.kind() != io::ErrorKind::BrokenPipe
     {
         eprintln!("sed: write error: {err}");
@@ -239,6 +231,43 @@ pub fn sed_main(args: Vec<OsString>) -> i32 {
     }
     let _ = out.flush();
     0
+}
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("temp file guard holds path")
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.0 {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn unique_in_place_temp_path(target: &Path) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let fname = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "sed".to_string());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    parent.join(format!(".{fname}.sed.{}.{nanos}.tmp", std::process::id()))
 }
 
 fn process_in_place(
@@ -249,11 +278,6 @@ fn process_in_place(
 ) -> io::Result<()> {
     let file = File::open(path)?;
     let orig_perms = file.metadata()?.permissions();
-    let mut lines = Vec::new();
-    read_all_lines(BufReader::new(file), &mut lines)?;
-
-    let mut rendered = Vec::new();
-    run_rules_on_lines(&lines, rules, suppress_default, &mut rendered)?;
 
     if !backup_suffix.is_empty() {
         let backup = format!("{path}{backup_suffix}");
@@ -261,27 +285,84 @@ fn process_in_place(
     }
 
     let p = Path::new(path);
-    let tmp_path = p.with_extension("sed.tmp");
-    fs::write(&tmp_path, &rendered)?;
-    let _ = fs::set_permissions(&tmp_path, orig_perms);
-    fs::rename(&tmp_path, p)?;
+    let mut tmp_guard = TempFileGuard::new(unique_in_place_temp_path(p));
+    {
+        let mut readers: VecDeque<Box<dyn BufRead>> = VecDeque::new();
+        readers.push_back(Box::new(BufReader::with_capacity(64 * 1024, file)));
+        let mut stream = LineStream::new(readers);
+        let mut writer = BufWriter::with_capacity(64 * 1024, File::create(tmp_guard.path())?);
+        run_rules_streaming(&mut stream, rules, suppress_default, &mut writer, false)?;
+        writer.flush()?;
+    }
+    let _ = fs::set_permissions(tmp_guard.path(), orig_perms);
+    fs::rename(tmp_guard.path(), p)?;
+    tmp_guard.disarm();
     Ok(())
 }
 
-fn read_all_lines<R: BufRead>(mut reader: R, out: &mut Vec<String>) -> io::Result<()> {
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        let n = reader.read_until(b'\n', &mut buf)?;
-        if n == 0 {
-            break;
+/// Streaming O(1)-RAM line reader across one or more `BufRead` sources with lazy
+/// 1-line lookahead (only triggered when a script actually uses `$` last-line addresses).
+struct LineStream {
+    readers: VecDeque<Box<dyn BufRead>>,
+    peeked: Option<String>,
+    buf: Vec<u8>,
+}
+
+impl LineStream {
+    fn new(readers: VecDeque<Box<dyn BufRead>>) -> Self {
+        Self {
+            readers,
+            peeked: None,
+            buf: Vec::new(),
         }
-        if buf.ends_with(b"\n") {
-            buf.pop();
-        }
-        out.push(String::from_utf8_lossy(&buf).into_owned());
     }
-    Ok(())
+
+    fn read_raw_line(&mut self) -> io::Result<Option<String>> {
+        loop {
+            let Some(reader) = self.readers.front_mut() else {
+                return Ok(None);
+            };
+            self.buf.clear();
+            let n = reader.read_until(b'\n', &mut self.buf)?;
+            if n == 0 {
+                self.readers.pop_front();
+                continue;
+            }
+            if self.buf.ends_with(b"\n") {
+                self.buf.pop();
+            }
+            return Ok(Some(String::from_utf8_lossy(&self.buf).into_owned()));
+        }
+    }
+
+    fn next_line(&mut self) -> io::Result<Option<String>> {
+        if let Some(line) = self.peeked.take() {
+            return Ok(Some(line));
+        }
+        self.read_raw_line()
+    }
+
+    fn is_at_eof(&mut self) -> io::Result<bool> {
+        if self.peeked.is_some() {
+            return Ok(false);
+        }
+        self.peeked = self.read_raw_line()?;
+        Ok(self.peeked.is_none())
+    }
+}
+
+fn rules_use_last_line(rules: &[SedRule]) -> bool {
+    rules.iter().any(|r| {
+        let addr_uses_last = r.addr.as_ref().is_some_and(|a| {
+            matches!(a.start, Address::LastLine)
+                || matches!(a.end, Some(Address::LastLine))
+        });
+        let kind_uses_last = match &r.kind {
+            CommandKind::Block(sub) => rules_use_last_line(sub),
+            _ => false,
+        };
+        addr_uses_last || kind_uses_last
+    })
 }
 
 struct ExecState {
@@ -302,19 +383,19 @@ enum StepFlow {
     Quit,
 }
 
-fn run_rules_on_lines<W: Write>(
-    lines: &[String],
+fn run_rules_streaming<W: Write>(
+    stream: &mut LineStream,
     rules: &[SedRule],
     suppress_default: bool,
     out: &mut W,
+    flush_each_line: bool,
 ) -> io::Result<()> {
     let mut state = ExecState::new(rules.len());
-    let total = lines.len();
-    let mut idx = 0usize;
+    let needs_lookahead = rules_use_last_line(rules);
+    let mut line_no = 0usize;
 
-    while idx < total {
-        let mut line_no = idx + 1;
-        let mut pattern_space = lines[idx].clone();
+    while let Some(mut pattern_space) = stream.next_line()? {
+        line_no += 1;
         let mut append_queue: Vec<String> = Vec::new();
         let mut deleted = false;
         let mut quit = false;
@@ -322,10 +403,9 @@ fn run_rules_on_lines<W: Write>(
         let flow = execute_rule_list(
             rules,
             &mut state.range_active,
-            lines,
-            &mut idx,
+            stream,
+            needs_lookahead,
             &mut line_no,
-            total,
             &mut pattern_space,
             &mut append_queue,
             out,
@@ -343,10 +423,12 @@ fn run_rules_on_lines<W: Write>(
         for extra in append_queue {
             writeln!(out, "{extra}")?;
         }
+        if flush_each_line {
+            out.flush()?;
+        }
         if quit {
             break;
         }
-        idx += 1;
     }
 
     Ok(())
@@ -356,16 +438,19 @@ fn run_rules_on_lines<W: Write>(
 fn execute_rule_list<W: Write>(
     rules: &[SedRule],
     range_active: &mut [bool],
-    lines: &[String],
-    idx: &mut usize,
+    stream: &mut LineStream,
+    needs_lookahead: bool,
     line_no: &mut usize,
-    total: usize,
     pattern_space: &mut String,
     append_queue: &mut Vec<String>,
     out: &mut W,
 ) -> io::Result<StepFlow> {
     for (r_idx, rule) in rules.iter().enumerate() {
-        let is_last = *idx + 1 >= total;
+        let is_last = if needs_lookahead {
+            stream.is_at_eof()?
+        } else {
+            false
+        };
         let active_slot = range_active.get_mut(r_idx);
         let matched = match &rule.addr {
             None => true,
@@ -415,11 +500,10 @@ fn execute_rule_list<W: Write>(
                 *pattern_space = mapped;
             }
             CommandKind::NextAppend => {
-                if *idx + 1 < total {
-                    *idx += 1;
+                if let Some(next_line) = stream.next_line()? {
                     *line_no += 1;
                     pattern_space.push('\n');
-                    pattern_space.push_str(&lines[*idx]);
+                    pattern_space.push_str(&next_line);
                 } else {
                     return Ok(StepFlow::Quit);
                 }
@@ -429,10 +513,9 @@ fn execute_rule_list<W: Write>(
                 let flow = execute_rule_list(
                     sub_rules,
                     &mut sub_active,
-                    lines,
-                    idx,
+                    stream,
+                    needs_lookahead,
                     line_no,
-                    total,
                     pattern_space,
                     append_queue,
                     out,
@@ -874,9 +957,11 @@ mod tests {
 
     fn run_sed_str(script: &str, input: &str, suppress: bool, extended: bool) -> String {
         let rules = parse_script(script, extended).unwrap();
-        let lines: Vec<String> = input.lines().map(str::to_string).collect();
+        let mut readers: VecDeque<Box<dyn BufRead>> = VecDeque::new();
+        readers.push_back(Box::new(io::Cursor::new(input.as_bytes().to_vec())));
+        let mut stream = LineStream::new(readers);
         let mut out = Vec::new();
-        run_rules_on_lines(&lines, &rules, suppress, &mut out).unwrap();
+        run_rules_streaming(&mut stream, &rules, suppress, &mut out, false).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -906,5 +991,40 @@ mod tests {
             run_sed_str("2,3p", "a\nb\nc\nd\n", true, false),
             "b\nc\n"
         );
+    }
+
+    #[test]
+    fn handles_streaming_last_line_next_append_and_in_place_temp_isolation() {
+        assert_eq!(run_sed_str("$s/end/END/", "first\nend\n", false, false), "first\nEND\n");
+        assert_eq!(run_sed_str("N; s/\\n/:/", "a\nb\nc\nd\n", false, false), "a:b\nc:d\n");
+        assert_eq!(run_sed_str("2q", "one\ntwo\nthree\n", false, false), "one\ntwo\n");
+
+        let tmp_a = unique_in_place_temp_path(Path::new("/tmp/foo.conf"));
+        let tmp_b = unique_in_place_temp_path(Path::new("/tmp/foo.txt"));
+        assert_ne!(tmp_a, tmp_b);
+        assert!(tmp_a.file_name().unwrap().to_string_lossy().starts_with(".foo.conf.sed."));
+        assert!(tmp_b.file_name().unwrap().to_string_lossy().starts_with(".foo.txt.sed."));
+
+        let dir = std::env::temp_dir().join(format!(
+            "rustbox-sed-inplace-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("app.conf");
+        fs::write(&target, "mode=dev\n").unwrap();
+        let rules = parse_script("s/dev/prod/", false).unwrap();
+        process_in_place(target.to_str().unwrap(), "", &rules, false).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "mode=prod\n");
+        // Verify no stray temp files remain in the directory.
+        let remaining: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|d| d.file_name()))
+            .collect();
+        assert_eq!(remaining.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

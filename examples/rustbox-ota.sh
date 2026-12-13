@@ -8,11 +8,11 @@
 #   Partition 4 (LABEL=rustbox-data):   Writable ext4 OverlayFS upper/work partition
 #
 # Subcommands:
-#   status                         Show active/inactive slot, boot state, and root overlay status
-#   apply <rootfs.squashfs>        Flash SquashFS image to inactive slot & schedule 1-shot try-boot
-#   commit                         Confirm current slot as healthy (prevents automatic rollback)
-#   rollback                       Switch active slot back to the alternate slot on next reboot
-#   factory-reset                  Schedule OverlayFS data wipe on next boot
+#   status                                     Show active/inactive slot, boot state, and root overlay status
+#   apply [--sha256 <hex>] <rootfs.squashfs>   Validate & flash SquashFS image to inactive slot (1-shot trial)
+#   commit                                     Confirm current slot as healthy (prevents automatic rollback)
+#   rollback                                   Switch active slot back to the alternate slot on next reboot
+#   factory-reset                              Schedule OverlayFS data wipe on next boot
 
 set -eu
 
@@ -139,10 +139,97 @@ cmd_status() {
     fi
 }
 
+block_dev_size_bytes() {
+    dev="$1"
+    if command -v blockdev >/dev/null 2>&1; then
+        sz="$(blockdev --getsize64 "${dev}" 2>/dev/null || true)"
+        if [ -n "${sz}" ]; then
+            echo "${sz}"
+            return 0
+        fi
+    fi
+    dev_base="$(basename "$(readlink -f "${dev}" 2>/dev/null || echo "${dev}")")"
+    if [ -r "/sys/class/block/${dev_base}/size" ]; then
+        sectors="$(cat "/sys/class/block/${dev_base}/size" 2>/dev/null | tr -d '[:space:]')"
+        if [ -n "${sectors}" ]; then
+            echo $((sectors * 512))
+            return 0
+        fi
+    fi
+    echo ""
+}
+
+validate_squashfs_image() {
+    img="$1"
+    expected_sha256="$2"
+    target_dev="$3"
+
+    img_size="$(wc -c < "${img}" | tr -d '[:space:]')"
+    if [ -z "${img_size}" ] || [ "${img_size}" -lt 96 ]; then
+        echo "rustbox-ota: ERROR: '${img}' is too small (${img_size:-0} bytes) to be a valid SquashFS image" >&2
+        exit 1
+    fi
+
+    # Verify SquashFS superblock magic (`hsqs` little-endian or `sqsh` big-endian).
+    magic="$(head -c 4 "${img}" 2>/dev/null | tr -cd '[:alpha:]' || true)"
+    if [ "${magic}" != "hsqs" ] && [ "${magic}" != "sqsh" ]; then
+        echo "rustbox-ota: ERROR: '${img}' does not have a valid SquashFS magic header (expected 'hsqs')" >&2
+        exit 1
+    fi
+
+    if [ -n "${expected_sha256}" ]; then
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo "rustbox-ota: ERROR: sha256sum not found for --sha256 verification" >&2
+            exit 1
+        fi
+        actual_sha256="$(sha256sum "${img}" | cut -d' ' -f1 | tr '[:upper:]' '[:lower:]')"
+        want_sha256="$(printf '%s' "${expected_sha256}" | tr '[:upper:]' '[:lower:]')"
+        if [ "${actual_sha256}" != "${want_sha256}" ]; then
+            echo "rustbox-ota: ERROR: SHA-256 mismatch for '${img}' (expected ${want_sha256}, got ${actual_sha256})" >&2
+            exit 1
+        fi
+    fi
+
+    dev_size="$(block_dev_size_bytes "${target_dev}")"
+    if [ -n "${dev_size}" ] && [ "${img_size}" -gt "${dev_size}" ]; then
+        echo "rustbox-ota: ERROR: image size (${img_size} bytes) exceeds target slot '${target_dev}' capacity (${dev_size} bytes)" >&2
+        exit 1
+    fi
+}
+
 cmd_apply() {
-    img="${1:-}"
+    expected_sha256=""
+    img=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --sha256)
+                shift
+                if [ "$#" -eq 0 ] || [ -z "$1" ]; then
+                    echo "rustbox-ota: ERROR: --sha256 requires a hex digest" >&2
+                    exit 1
+                fi
+                expected_sha256="$1"
+                ;;
+            --sha256=*)
+                expected_sha256="${1#--sha256=}"
+                ;;
+            -*)
+                echo "rustbox-ota: ERROR: unknown apply option '$1'" >&2
+                exit 1
+                ;;
+            *)
+                if [ -n "${img}" ]; then
+                    echo "Usage: rustbox-ota apply [--sha256 <hex>] <rootfs.squashfs>" >&2
+                    exit 1
+                fi
+                img="$1"
+                ;;
+        esac
+        shift
+    done
+
     if [ -z "${img}" ] || [ ! -r "${img}" ]; then
-        echo "Usage: rustbox-ota apply <rootfs.squashfs>" >&2
+        echo "Usage: rustbox-ota apply [--sha256 <hex>] <rootfs.squashfs>" >&2
         exit 1
     fi
 
@@ -154,8 +241,13 @@ cmd_apply() {
         exit 1
     fi
 
+    validate_squashfs_image "${img}" "${expected_sha256}" "${target_dev}"
+
     echo "rustbox-ota: flashing '${img}' -> slot ${target} (${target_dev})..."
-    dd if="${img}" of="${target_dev}" bs=1M conv=fsync 2>/dev/null || dd if="${img}" of="${target_dev}" bs=1M
+    if ! dd if="${img}" of="${target_dev}" bs=1M conv=fsync; then
+        echo "rustbox-ota: ERROR: failed to flash '${img}' to '${target_dev}'; boot slot unchanged" >&2
+        exit 1
+    fi
     sync
 
     mount_efi
@@ -201,11 +293,11 @@ case "${1:-status}" in
     rollback)      cmd_rollback ;;
     factory-reset) cmd_factory_reset ;;
     -h|--help|help)
-        echo "Usage: rustbox-ota <status|apply <squashfs>|commit|rollback|factory-reset>"
+        echo "Usage: rustbox-ota <status|apply [--sha256 <hex>] <squashfs>|commit|rollback|factory-reset>"
         ;;
     *)
         echo "rustbox-ota: unknown command '$1'" >&2
-        echo "Usage: rustbox-ota <status|apply <squashfs>|commit|rollback|factory-reset>" >&2
+        echo "Usage: rustbox-ota <status|apply [--sha256 <hex>] <squashfs>|commit|rollback|factory-reset>" >&2
         exit 1
         ;;
 esac

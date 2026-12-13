@@ -143,19 +143,26 @@ fn deb_unpack_blocks_dotdot_symlink_slip_and_protected_overwrites() {
     let root = tmp.join("root");
     let outside = tmp.join("outside");
     fs::create_dir_all(root.join("bin")).unwrap();
+    fs::create_dir_all(root.join("sbin")).unwrap();
     fs::create_dir_all(root.join("usr/bin")).unwrap();
+    fs::create_dir_all(root.join("usr/sbin")).unwrap();
     fs::create_dir_all(&outside).unwrap();
 
-    // Plant sentinel files in protected RustBox locations.
+    // Plant sentinel files in protected RustBox locations and an outside secret file.
     fs::write(root.join("bin/rustbox"), b"ORIGINAL_RUSTBOX").unwrap();
+    fs::write(root.join("bin/mount"), b"ORIGINAL_MOUNT").unwrap();
+    fs::write(root.join("sbin/reboot"), b"ORIGINAL_REBOOT").unwrap();
     fs::write(root.join("usr/bin/uptime"), b"ORIGINAL_UPTIME").unwrap();
+    fs::write(root.join("usr/sbin/invoke-rc.d"), b"ORIGINAL_INVOKE").unwrap();
+    fs::write(outside.join("secret.txt"), b"TOP_SECRET").unwrap();
 
     // Craft a malicious data.tar with:
     // 1) `../outside/dotdot.txt` (Zip-Slip)
     // 2) `usr/bin/../../../outside/nested-dotdot.txt` (Nested Zip-Slip)
     // 3) Symlink `escape -> ../outside` followed by `escape/symlink-slip.txt` (Symlink-Slip!)
-    // 4) Protected paths `bin/rustbox` and `usr/bin/uptime`
-    // 5) One legitimate file `usr/share/ok.txt`
+    // 4) Hardlink `loot.txt -> escape/secret.txt` (Hardlink-via-Symlink Escape!)
+    // 5) Protected paths (`bin/rustbox`, `bin/mount`, `sbin/reboot`, `usr/bin/uptime`, `usr/sbin/invoke-rc.d`)
+    // 6) One legitimate file `usr/share/ok.txt`
     let mut data_tar = Vec::new();
     data_tar.extend_from_slice(&raw_tar_entry("../outside/dotdot.txt", b'0', "", b"pwn1"));
     data_tar.extend_from_slice(&raw_tar_entry(
@@ -171,8 +178,12 @@ fn deb_unpack_blocks_dotdot_symlink_slip_and_protected_overwrites() {
         b"",
     ));
     data_tar.extend_from_slice(&raw_tar_entry("escape/symlink-slip.txt", b'0', "", b"pwn3"));
+    data_tar.extend_from_slice(&raw_tar_entry("loot.txt", b'1', "escape/secret.txt", b""));
     data_tar.extend_from_slice(&raw_tar_entry("bin/rustbox", b'0', "", b"TROJAN"));
+    data_tar.extend_from_slice(&raw_tar_entry("bin/mount", b'0', "", b"TROJAN"));
+    data_tar.extend_from_slice(&raw_tar_entry("sbin/reboot", b'0', "", b"TROJAN"));
     data_tar.extend_from_slice(&raw_tar_entry("usr/bin/uptime", b'0', "", b"TROJAN"));
+    data_tar.extend_from_slice(&raw_tar_entry("usr/sbin/invoke-rc.d", b'0', "", b"TROJAN"));
     data_tar.extend_from_slice(&raw_tar_entry("./usr/share/ok.txt", b'0', "", b"safe"));
     data_tar.extend_from_slice(&[0u8; 1024]);
 
@@ -203,10 +214,20 @@ fn deb_unpack_blocks_dotdot_symlink_slip_and_protected_overwrites() {
         !outside.join("symlink-slip.txt").exists(),
         "symlink-slip escaped!"
     );
+    assert!(
+        !root.join("loot.txt").exists(),
+        "hardlink-via-symlink escaped outside root!"
+    );
 
     // Verify protected RustBox paths remain untouched!
     assert_eq!(fs::read(root.join("bin/rustbox")).unwrap(), b"ORIGINAL_RUSTBOX");
+    assert_eq!(fs::read(root.join("bin/mount")).unwrap(), b"ORIGINAL_MOUNT");
+    assert_eq!(fs::read(root.join("sbin/reboot")).unwrap(), b"ORIGINAL_REBOOT");
     assert_eq!(fs::read(root.join("usr/bin/uptime")).unwrap(), b"ORIGINAL_UPTIME");
+    assert_eq!(
+        fs::read(root.join("usr/sbin/invoke-rc.d")).unwrap(),
+        b"ORIGINAL_INVOKE"
+    );
 
     // Verify legitimate file extracted cleanly.
     assert_eq!(fs::read(root.join("usr/share/ok.txt")).unwrap(), b"safe");

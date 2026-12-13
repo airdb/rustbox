@@ -16,7 +16,7 @@ This document provides concise architectural context, invariants, and workflows 
 | **APT / dpkg** | `crates/rustbox-apt` (native pure-Rust to this repo) | `apt`, `apt-get`, `dpkg`, `dpkg-maintscript-helper`, `dpkg-realpath`, `dpkg-statoverride`, `update-alternatives`, `invoke-rc.d`, `update-rc.d`, `deb-systemd-helper`, `deb-systemd-invoke` |
 | **Text Utils** | `crates/rustbox/src/{grep,sed}.rs` (native pure-Rust) | `grep`, `egrep`, `fgrep`, `sed` (backed by `regex`) |
 | **Archive Utils** | `crates/rustbox/src/archive.rs` (native pure-Rust) | `tar`, `gzip`, `gunzip`, `zcat` (reusing `tar`/`flate2`/`lzma-rs`/`ruzstd`) |
-| **System & Search** | `crates/rustbox/src/{find,sysutils}.rs` (native pure-Rust) | `find`, `xargs`, `ps`, `free`, `which`, `clear`, PAM-free `su` |
+| **System & Search** | `crates/rustbox/src/{find.rs,sysutils/}` (native pure-Rust) | `find`, `xargs`, `ps`, `free`, `which`, `clear`, PAM-free `su` |
 
 Total default build: **141 applets** in one binary.
 
@@ -46,13 +46,13 @@ rustbox/
     │   │   ├── shell.rs                 # brush-shell integration + exec re-dispatch for subcommand mode
     │   │   ├── installer.rs             # --list, --list-full, --install [-s] [DIR]
     │   │   ├── uptime.rs                # Container & MicroVM-aware uptime wrapper
-    │   │   └── {grep,sed,archive,find,sysutils}.rs  # Native pure-Rust text, archive, search & system utilities
+    │   │   └── {grep,sed,archive,find}.rs, sysutils/  # Native pure-Rust text, archive, search & system utilities
     │   └── tests/
     │       ├── integration.rs           # End-to-end tests: --list, --install, PATH="" brush, init lifecycle, SIGHUP reload
     │       └── parser_fuzz.rs           # Tar path-traversal security and parser fuzz tests
     ├── rustbox-apt/                     # Pure-Rust APT / dpkg / OpenPGP verification crate
     │   ├── Cargo.toml
-    │   └── src/                         # cli, config, db, deb, deb822, maintscript, pgp, repo, resolver, sources, alternatives
+    │   └── src/                         # cli, config, db, deb, deb822, maintscript, pgp, repo/, resolver, sources, alternatives
     └── rustbox-init/                    # BusyBox-compatible PID 1 library crate (only depends on `libc`)
         ├── Cargo.toml
         └── src/
@@ -63,7 +63,7 @@ rustbox/
             ├── init.rs                  # PID 1 state machine (sysinit -> wait -> once -> respawn/reload/shutdown)
             ├── power.rs                 # halt/poweroff/reboot CLI, Linux reboot(2), RUSTBOX_INIT_PID signaling
             ├── mount.rs                 # Pure-Rust Linux mount(2) / umount2(2) applets
-            ├── service.rs               # Container-friendly systemctl applet (parses .service units without systemd)
+            ├── service/                 # Container-friendly systemctl applet (parses .service units without systemd)
             └── watchdog.rs              # Linux /dev/watchdog hardware keepalive & magic-close disarm
 ```
 

@@ -663,6 +663,9 @@ fn print_init_usage() {
          \x20 --no-pid1-check          Allow running as non-PID 1 (safe dev/test mode)\n\
          \x20 --dry-run, --check       Parse and print inittab execution plan, then exit\n\
          \x20 --shutdown-grace-ms MS   Grace period between SIGTERM and SIGKILL (default: 2000)\n\
+         \x20 --watchdog PATH          Hardware watchdog device (default: /dev/watchdog, PID 1)\n\
+         \x20 --no-watchdog            Disable hardware watchdog keepalive\n\
+         \x20 --watchdog-timeout SECS  Watchdog hardware timeout in seconds (default: 30)\n\
          \x20 -v, --verbose            Log lifecycle events to stderr\n\
          \x20 -h, --help               Show this help message\n\
          \n\

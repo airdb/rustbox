@@ -404,31 +404,34 @@ where
             func(&mut ar)
         }
         TarCompression::Xz => {
+            struct TempFileGuard(PathBuf);
+            impl Drop for TempFileGuard {
+                fn drop(&mut self) {
+                    let _ = fs::remove_file(&self.0);
+                }
+            }
+
             // Stream-decompress xz to a temp file on disk to keep peak RAM tiny.
-            let tmp_path = std::env::temp_dir().join(format!(
+            let tmp_guard = TempFileGuard(std::env::temp_dir().join(format!(
                 "rustbox-tar-xz-{}-{}.tar",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos())
                     .unwrap_or(0)
-            ));
+            )));
             {
-                let mut tmp_out = BufWriter::with_capacity(64 * 1024, File::create(&tmp_path)?);
+                let mut tmp_out =
+                    BufWriter::with_capacity(64 * 1024, File::create(&tmp_guard.0)?);
                 lzma_rs::xz_decompress(&mut reader, &mut tmp_out).map_err(|e| {
-                    let _ = fs::remove_file(&tmp_path);
                     io::Error::new(io::ErrorKind::InvalidData, format!("xz decode error: {e}"))
                 })?;
                 tmp_out.flush()?;
             }
-            let res = (|| {
-                let mut f = BufReader::with_capacity(64 * 1024, File::open(&tmp_path)?);
-                let dyn_r: &mut dyn Read = &mut f;
-                let mut ar = tar::Archive::new(dyn_r);
-                func(&mut ar)
-            })();
-            let _ = fs::remove_file(&tmp_path);
-            res
+            let mut f = BufReader::with_capacity(64 * 1024, File::open(&tmp_guard.0)?);
+            let dyn_r: &mut dyn Read = &mut f;
+            let mut ar = tar::Archive::new(dyn_r);
+            func(&mut ar)
         }
         TarCompression::None | TarCompression::Auto => {
             let dyn_r: &mut dyn Read = &mut reader;
@@ -510,6 +513,16 @@ fn parent_stays_within_root(canon_root: &Path, dst: &Path) -> bool {
     true
 }
 
+fn path_stays_within_root(canon_root: &Path, path: &Path) -> bool {
+    if !parent_stays_within_root(canon_root, path) {
+        return false;
+    }
+    match fs::canonicalize(path) {
+        Ok(canon_path) => canon_path.starts_with(canon_root),
+        Err(_) => true,
+    }
+}
+
 fn run_tar_extract(opts: &TarOpts) -> io::Result<()> {
     let target_root = opts
         .chdir
@@ -581,7 +594,16 @@ fn run_tar_extract(opts: &TarOpts) -> io::Result<()> {
                 if let Some(link_target) = entry.link_name()?
                     && let Some(link_rel) = normalize_extract_path(&link_target, opts.strip_components)
                 {
-                    let src = target_root.join(link_rel);
+                    let src = target_root.join(&link_rel);
+                    if !path_stays_within_root(&canon_root, &src) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!(
+                                "refusing to hardlink '{}' from outside target directory via symlink",
+                                link_rel.display()
+                            ),
+                        ));
+                    }
                     let _ = fs::remove_file(&dest);
                     fs::hard_link(&src, &dest)?;
                 }

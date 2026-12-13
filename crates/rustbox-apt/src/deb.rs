@@ -363,22 +363,38 @@ fn is_valid_control_filename(name: &str) -> bool {
 }
 
 /// Core RustBox paths that `.deb` extraction must never overwrite so RustBox's
-/// multi-call binary, PID 1 init, and pure-Rust APT/dpkg stack remain intact.
+/// multi-call binary, PID 1 init, mount/power applets, and pure-Rust APT/dpkg stack remain intact.
 fn is_protected_rustbox_path(rel: &str) -> bool {
     matches!(
         rel,
         "bin/rustbox"
+            | "bin/mount"
+            | "bin/umount"
             | "bin/systemctl"
+            | "linuxrc"
             | "sbin/init"
+            | "sbin/halt"
+            | "sbin/poweroff"
+            | "sbin/reboot"
             | "usr/bin/apt"
             | "usr/bin/apt-get"
+            | "usr/bin/deb-systemd-helper"
+            | "usr/bin/deb-systemd-invoke"
             | "usr/bin/dpkg"
             | "usr/bin/dpkg-maintscript-helper"
             | "usr/bin/dpkg-realpath"
             | "usr/bin/dpkg-statoverride"
+            | "usr/bin/mount"
             | "usr/bin/systemctl"
+            | "usr/bin/umount"
             | "usr/bin/update-alternatives"
             | "usr/bin/uptime"
+            | "usr/sbin/halt"
+            | "usr/sbin/init"
+            | "usr/sbin/invoke-rc.d"
+            | "usr/sbin/poweroff"
+            | "usr/sbin/reboot"
+            | "usr/sbin/update-rc.d"
     )
 }
 
@@ -408,9 +424,11 @@ fn extract_data_stream<R: Read>(
         if let Some(parent) = tmp_tar.parent() {
             fs::create_dir_all(parent)?;
         }
-        let decomp_res = (|| -> io::Result<()> {
+        let tmp_guard = TempFileGuard::new(tmp_tar);
+        let tmp_path = tmp_guard.path().expect("temp file guard holds path");
+        {
             let mut buf_reader = BufReader::with_capacity(64 * 1024, reader);
-            let mut writer = BufWriter::with_capacity(64 * 1024, File::create(&tmp_tar)?);
+            let mut writer = BufWriter::with_capacity(64 * 1024, File::create(tmp_path)?);
             if data_name.ends_with(".xz") {
                 lzma_rs::xz_decompress(&mut buf_reader, &mut writer).map_err(|e| {
                     io::Error::new(io::ErrorKind::InvalidData, format!("xz decode error: {e}"))
@@ -420,16 +438,10 @@ fn extract_data_stream<R: Read>(
                     io::Error::new(io::ErrorKind::InvalidData, format!("lzma decode error: {e}"))
                 })?;
             }
-            writer.flush()
-        })();
-        if let Err(err) = decomp_res {
-            let _ = fs::remove_file(&tmp_tar);
-            return Err(err);
+            writer.flush()?;
         }
-        let extract_res = File::open(&tmp_tar)
-            .and_then(|f| extract_data_tar_reader(config, BufReader::with_capacity(64 * 1024, f)));
-        let _ = fs::remove_file(&tmp_tar);
-        extract_res
+        let file = File::open(tmp_path)?;
+        extract_data_tar_reader(config, BufReader::with_capacity(64 * 1024, file))
     } else {
         extract_data_tar_reader(config, BufReader::with_capacity(64 * 1024, reader))
     }
@@ -517,10 +529,19 @@ fn extract_data_tar_reader<R: Read>(config: &AptConfig, reader: R) -> io::Result
                 if let Some(link_target) = entry.link_name()?
                     && let Some(clean_target) = sanitize_archive_path(&link_target)
                 {
+                    let src = config.root_dir.join(&clean_target);
+                    // Defend against hardlink-via-symlink escapes (e.g. symlink `a -> /outside`
+                    // followed by hardlink `a/secret -> loot`).
+                    if !path_stays_within_root(&canon_root, &src) {
+                        eprintln!(
+                            "rustbox-apt: skipping hardlink source escaping root via symlink: {}",
+                            clean_target.display()
+                        );
+                        continue;
+                    }
                     if let Some(parent) = dst.parent() {
                         fs::create_dir_all(parent)?;
                     }
-                    let src = config.root_dir.join(clean_target);
                     if dst.symlink_metadata().is_ok() {
                         let _ = fs::remove_file(&dst);
                     }
@@ -547,6 +568,18 @@ fn parent_stays_within_root(canon_root: &Path, dst: &Path) -> bool {
         cur = dir.parent();
     }
     true
+}
+
+/// Check that `path` itself (if it exists, following symlinks) and its existing parent
+/// canonicalize strictly inside `canon_root`.
+fn path_stays_within_root(canon_root: &Path, path: &Path) -> bool {
+    if !parent_stays_within_root(canon_root, path) {
+        return false;
+    }
+    match fs::canonicalize(path) {
+        Ok(canon_path) => canon_path.starts_with(canon_root),
+        Err(_) => true,
+    }
 }
 
 fn refresh_ldconfig() {
