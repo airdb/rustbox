@@ -8,8 +8,10 @@
 #   make install PREFIX=/tmp/rb  # Install into custom directory
 #   make rootfs                  # Build minimal Linux rootfs (with /etc/inittab & /etc/init.d/rcS)
 #   make initramfs               # Package rootfs into rustbox-initramfs.cpio.gz
-#   make minimal                 # Build trimmed binary (init + shell only)
-#   make help                    # Show all targets and variables
+#   make minimal                                  # Build trimmed binary (init + shell only)
+#   IMAGE_TAG=0.1.0 make compose-buildx           # Build multi-arch (amd64 + arm64) images (no push)
+#   IMAGE_TAG=0.1.0 make compose-push             # Build and push multi-arch (amd64 + arm64) images
+#   make help                                     # Show all targets and variables
 
 SHELL := /bin/sh
 
@@ -297,15 +299,18 @@ docker-run: ## Run an interactive shell inside the built Docker image
 docker-run-init: ## Boot rustbox-init as PID 1 inside a Docker container
 	$(DOCKER) run --rm -it airdb/"$(IMAGE_NAME):init"
 
-compose-build: ## Build all default Docker Compose services
+compose-build: ## Build all default Docker Compose services (respects IMAGE_NAME/IMAGE_TAG)
+	IMAGE_NAME="$(IMAGE_NAME)" IMAGE_TAG="$(IMAGE_TAG)" \
 	RUSTBOX_GIT_SHA="$${RUSTBOX_GIT_SHA:-$$(git rev-parse --short HEAD 2>/dev/null || true)}" \
 		$(COMPOSE) build
 
-compose-buildx: ## Build multi-arch (amd64 + arm64) images via buildx bake (no push)
+compose-buildx: ## Build multi-arch (amd64 + arm64) images via buildx bake (no push, e.g. IMAGE_TAG=0.1.0 make compose-buildx)
+	IMAGE_NAME="$(IMAGE_NAME)" IMAGE_TAG="$(IMAGE_TAG)" \
 	RUSTBOX_GIT_SHA="$${RUSTBOX_GIT_SHA:-$$(git rev-parse --short HEAD 2>/dev/null || true)}" \
 		$(DOCKER) buildx bake -f docker-compose.yaml rustbox rustbox-init
 
-compose-push: ## Build and push multi-arch (amd64 + arm64) images via buildx bake
+compose-push: ## Build and push multi-arch (amd64 + arm64) images via buildx bake (e.g. IMAGE_TAG=0.1.0 make compose-push)
+	IMAGE_NAME="$(IMAGE_NAME)" IMAGE_TAG="$(IMAGE_TAG)" \
 	RUSTBOX_GIT_SHA="$${RUSTBOX_GIT_SHA:-$$(git rev-parse --short HEAD 2>/dev/null || true)}" \
 		$(DOCKER) buildx bake -f docker-compose.yaml rustbox rustbox-init --push
 
