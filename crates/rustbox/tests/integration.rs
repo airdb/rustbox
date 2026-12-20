@@ -65,9 +65,12 @@ fn list_and_version_include_all_subsystems() {
     assert!(names.contains(&"deb-systemd-helper"));
     assert!(names.contains(&"deb-systemd-invoke"));
     assert!(names.contains(&"dpkg"));
+    assert!(names.contains(&"dpkg-divert"));
     assert!(names.contains(&"dpkg-maintscript-helper"));
+    assert!(names.contains(&"dpkg-query"));
     assert!(names.contains(&"dpkg-realpath"));
     assert!(names.contains(&"dpkg-statoverride"));
+    assert!(names.contains(&"dpkg-trigger"));
     assert!(names.contains(&"invoke-rc.d"));
     assert!(names.contains(&"update-alternatives"));
     assert!(names.contains(&"update-rc.d"));
@@ -87,6 +90,7 @@ fn list_and_version_include_all_subsystems() {
     assert!(names.contains(&"xargs"));
     assert!(names.contains(&"ps"));
     assert!(names.contains(&"free"));
+    assert!(names.contains(&"locale"));
     assert!(names.contains(&"which"));
     assert!(names.contains(&"clear"));
     assert!(names.contains(&"su"));
@@ -106,8 +110,12 @@ fn list_and_version_include_all_subsystems() {
     assert!(full_list.lines().any(|l| l == "bin/sed"));
     assert!(full_list.lines().any(|l| l == "usr/bin/apt"));
     assert!(full_list.lines().any(|l| l == "usr/bin/dpkg"));
+    assert!(full_list.lines().any(|l| l == "usr/bin/dpkg-divert"));
     assert!(full_list.lines().any(|l| l == "usr/bin/dpkg-maintscript-helper"));
+    assert!(full_list.lines().any(|l| l == "usr/bin/dpkg-query"));
+    assert!(full_list.lines().any(|l| l == "usr/bin/dpkg-trigger"));
     assert!(full_list.lines().any(|l| l == "usr/bin/update-alternatives"));
+    assert!(full_list.lines().any(|l| l == "usr/bin/locale"));
     assert!(full_list.lines().any(|l| l == "linuxrc"));
 
     let short_ver = Command::new(rustbox_bin())
@@ -533,6 +541,159 @@ fn archive_find_xargs_and_sysutils_work_end_to_end() {
         .expect("run rustbox su --help");
     assert!(su_out.status.success());
     assert!(String::from_utf8_lossy(&su_out.stdout).contains("Usage: su"));
+
+    // 6. locale env output, charmap query, and -a inside brush with empty PATH
+    let locale_out = Command::new(rustbox_bin())
+        .env_clear()
+        .env("LANG", "C.UTF-8")
+        .env("LC_NUMERIC", "POSIX")
+        .arg("locale")
+        .output()
+        .expect("run rustbox locale");
+    assert!(locale_out.status.success());
+    let locale_str = String::from_utf8_lossy(&locale_out.stdout);
+    assert!(locale_str.contains("LANG=C.UTF-8\n"));
+    assert!(locale_str.contains("LC_CTYPE=\"C.UTF-8\"\n"));
+    assert!(locale_str.contains("LC_NUMERIC=POSIX\n"));
+    assert!(locale_str.contains("LC_ALL=\n"));
+
+    let charmap_out = Command::new(rustbox_bin())
+        .env_clear()
+        .env("LANG", "C.UTF-8")
+        .args([
+            "sh",
+            "-euc",
+            "locale charmap && locale -a | grep -qx 'C.utf8'",
+        ])
+        .output()
+        .expect("run locale via brush");
+    assert!(
+        charmap_out.status.success(),
+        "locale via brush failed: {}",
+        String::from_utf8_lossy(&charmap_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&charmap_out.stdout), "UTF-8\n");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn dpkg_divert_and_trigger_cli() {
+    let tmp = unique_temp_dir("dpkg-divert");
+    let admindir = tmp.join("var/lib/dpkg");
+    fs::create_dir_all(&admindir).unwrap();
+    let admin_str = admindir.to_string_lossy().to_string();
+
+    // --truename on an undiverted file returns the path itself.
+    let out = Command::new(rustbox_bin())
+        .args(["dpkg-divert", "--admindir", &admin_str, "--truename", "/bin/ping"])
+        .output()
+        .expect("run dpkg-divert --truename");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "/bin/ping\n");
+
+    // --listpackage on an undiverted file outputs nothing and succeeds.
+    let out = Command::new(rustbox_bin())
+        .args(["dpkg-divert", "--admindir", &admin_str, "--listpackage", "/bin/ping"])
+        .output()
+        .expect("run dpkg-divert --listpackage");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+
+    // Add a package diversion and query --listpackage / --truename / --list.
+    let out = Command::new(rustbox_bin())
+        .args([
+            "dpkg-divert",
+            "--admindir",
+            &admin_str,
+            "--package",
+            "iputils-ping",
+            "--divert",
+            "/bin/ping.distrib",
+            "--add",
+            "/bin/ping",
+        ])
+        .output()
+        .expect("run dpkg-divert --add");
+    assert!(out.status.success());
+
+    let out = Command::new(rustbox_bin())
+        .args(["dpkg-divert", "--admindir", &admin_str, "--listpackage", "/bin/ping"])
+        .output()
+        .expect("run dpkg-divert --listpackage");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "iputils-ping\n");
+
+    let out = Command::new(rustbox_bin())
+        .args(["dpkg-divert", "--admindir", &admin_str, "--truename", "/bin/ping"])
+        .output()
+        .expect("run dpkg-divert --truename");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "/bin/ping.distrib\n");
+
+    let out = Command::new(rustbox_bin())
+        .args(["dpkg-divert", "--admindir", &admin_str, "--list"])
+        .output()
+        .expect("run dpkg-divert --list");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "diversion of /bin/ping to /bin/ping.distrib by iputils-ping\n"
+    );
+
+    // dpkg-trigger --check-supported and named trigger succeed.
+    let out = Command::new(rustbox_bin())
+        .args(["dpkg-trigger", "--check-supported"])
+        .output()
+        .expect("run dpkg-trigger --check-supported");
+    assert!(out.status.success());
+
+    let out = Command::new(rustbox_bin())
+        .args(["dpkg-trigger", "--no-await", "man-db"])
+        .output()
+        .expect("run dpkg-trigger man-db");
+    assert!(out.status.success());
+
+    // dpkg-query -W -f and -S against a synthetic status DB + .list file.
+    let info_dir = admindir.join("info");
+    fs::create_dir_all(&info_dir).unwrap();
+    fs::write(
+        admindir.join("status"),
+        "Package: iputils-ping\n\
+         Status: install ok installed\n\
+         Architecture: arm64\n\
+         Version: 3:20221126-1+deb12u1\n\
+         Description: Tools to test reachability\n\n",
+    )
+    .unwrap();
+    fs::write(info_dir.join("iputils-ping.list"), "/usr/bin/ping\n").unwrap();
+
+    let out = Command::new(rustbox_bin())
+        .args([
+            "dpkg-query",
+            "--admindir",
+            &admin_str,
+            "-W",
+            "--showformat=${Status}|${Version}\\n",
+            "iputils-ping",
+        ])
+        .output()
+        .expect("run dpkg-query -W");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "install ok installed|3:20221126-1+deb12u1\n"
+    );
+
+    let out = Command::new(rustbox_bin())
+        .args(["dpkg-query", "--admindir", &admin_str, "-S", "/usr/bin/ping"])
+        .output()
+        .expect("run dpkg-query -S");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "iputils-ping: /usr/bin/ping\n"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

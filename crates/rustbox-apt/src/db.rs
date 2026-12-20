@@ -34,12 +34,16 @@ pub struct DpkgDb {
 impl DpkgDb {
     /// Load `/var/lib/dpkg/status` (returns empty DB if the file does not exist yet).
     pub fn load(config: &AptConfig) -> io::Result<Self> {
-        let status_path = config.dpkg_status();
+        Self::load_from_path(&config.dpkg_status())
+    }
+
+    /// Load a dpkg `status` database from an explicit file path.
+    pub fn load_from_path(status_path: &Path) -> io::Result<Self> {
         if !status_path.exists() {
             return Ok(Self::default());
         }
 
-        let content = fs::read_to_string(&status_path)?;
+        let content = fs::read_to_string(status_path)?;
         let mut packages = BTreeMap::new();
         for stanza in parse_stanzas(&content) {
             let Some(name) = stanza.get("Package").map(str::to_string) else {

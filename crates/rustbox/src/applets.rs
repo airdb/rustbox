@@ -196,10 +196,22 @@ pub fn all_applets() -> Vec<Applet> {
             kind: AppletKind::Direct(rustbox_apt::dpkg_main),
         });
         applets.push(Applet {
+            name: "dpkg-divert",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::dpkg_divert_main),
+        });
+        applets.push(Applet {
             name: "dpkg-maintscript-helper",
             install_dir: InstallDir::UsrBin,
             category: AppletCategory::Apt,
             kind: AppletKind::Direct(rustbox_apt::dpkg_maintscript_helper_main),
+        });
+        applets.push(Applet {
+            name: "dpkg-query",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::dpkg_query_main),
         });
         applets.push(Applet {
             name: "dpkg-realpath",
@@ -212,6 +224,12 @@ pub fn all_applets() -> Vec<Applet> {
             install_dir: InstallDir::UsrBin,
             category: AppletCategory::Apt,
             kind: AppletKind::Direct(rustbox_apt::dpkg_statoverride_main),
+        });
+        applets.push(Applet {
+            name: "dpkg-trigger",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Apt,
+            kind: AppletKind::Direct(rustbox_apt::dpkg_trigger_main),
         });
         applets.push(Applet {
             name: "invoke-rc.d",
@@ -308,6 +326,12 @@ pub fn all_applets() -> Vec<Applet> {
             install_dir: InstallDir::UsrBin,
             category: AppletCategory::Utils,
             kind: AppletKind::Direct(crate::sysutils::free_main),
+        });
+        applets.push(Applet {
+            name: "locale",
+            install_dir: InstallDir::UsrBin,
+            category: AppletCategory::Utils,
+            kind: AppletKind::Direct(crate::sysutils::locale_main),
         });
         applets.push(Applet {
             name: "ps",

@@ -6,8 +6,10 @@ pub mod config;
 pub mod db;
 pub mod deb;
 pub mod deb822;
+pub mod divert;
 pub mod maintscript;
 pub mod pgp;
+pub mod query;
 pub mod repo;
 pub mod resolver;
 pub mod sources;
@@ -29,9 +31,19 @@ pub fn dpkg_main(args: Vec<OsString>) -> i32 {
     cli::run_dpkg(args)
 }
 
+/// Entry point for the `dpkg-divert` applet.
+pub fn dpkg_divert_main(args: Vec<OsString>) -> i32 {
+    divert::run_dpkg_divert(args)
+}
+
 /// Entry point for the `dpkg-maintscript-helper` applet.
 pub fn dpkg_maintscript_helper_main(args: Vec<OsString>) -> i32 {
     maintscript::run_maintscript_helper(args)
+}
+
+/// Entry point for the `dpkg-query` applet.
+pub fn dpkg_query_main(args: Vec<OsString>) -> i32 {
+    query::run_dpkg_query(args)
 }
 
 /// Entry point for the `dpkg-realpath` applet.
@@ -42,6 +54,11 @@ pub fn dpkg_realpath_main(args: Vec<OsString>) -> i32 {
 /// Entry point for the `dpkg-statoverride` applet.
 pub fn dpkg_statoverride_main(args: Vec<OsString>) -> i32 {
     maintscript::run_dpkg_statoverride(args)
+}
+
+/// Entry point for the `dpkg-trigger` applet.
+pub fn dpkg_trigger_main(args: Vec<OsString>) -> i32 {
+    divert::run_dpkg_trigger(args)
 }
 
 /// Entry point for the `invoke-rc.d` applet.
