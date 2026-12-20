@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod deb;
 pub mod deb822;
+pub mod debconf;
 pub mod divert;
 pub mod maintscript;
 pub mod pgp;

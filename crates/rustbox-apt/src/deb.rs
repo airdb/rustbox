@@ -615,15 +615,27 @@ fn run_maint_script(
         cmd.arg("-x");
         cmd.env("DEBCONF_DEBUG", "developer");
     }
-    let status = cmd
-        .arg(script_path)
+    cmd.arg(script_path)
         .arg(action)
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("DPKG_MAINTSCRIPT_PACKAGE", pkg_name)
         .env("DPKG_MAINTSCRIPT_NAME", script_kind)
-        .env("DPKG_RUNNING_VERSION", "1.22.0")
-        .status();
+        .env("DPKG_RUNNING_VERSION", "1.22.0");
+
+    let status = if crate::debconf::should_use_builtin_frontend(script_path) {
+        let templates_path = script_path
+            .parent()
+            .map(|dir| dir.join(format!("{pkg_name}.templates")));
+        if verbose {
+            eprintln!(
+                "rustbox-apt: using built-in zero-Perl debconf frontend for {pkg_name}.{script_kind}"
+            );
+        }
+        crate::debconf::run_with_debconf_frontend(cmd, templates_path.as_deref())
+    } else {
+        cmd.status()
+    };
 
     match status {
         Ok(s) if s.success() => true,
