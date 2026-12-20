@@ -14,7 +14,7 @@ set -eu
 
 ARCH="${1:-}"
 ESP_MB="${ESP_MB:-48}"
-ROOTFS_MB="${ROOTFS_MB:-128}"
+ROOTFS_MB="${ROOTFS_MB:-512}"
 OUT_DIR="${OUT_DIR:-/out}"
 
 case "$(uname -m)" in
@@ -131,6 +131,7 @@ mkdir -p \
     "${ROOTFS_DIR}/etc/dropbear" \
     "${ROOTFS_DIR}/var/lib/apt/lists" "${ROOTFS_DIR}/var/cache/apt/archives" \
     "${ROOTFS_DIR}/var/lib/dpkg/info" "${ROOTFS_DIR}/var/lib/dpkg/alternatives" \
+    "${ROOTFS_DIR}/var/lib/dhcpcd" \
     "${ROOTFS_DIR}/var/log" "${ROOTFS_DIR}/var/tmp" "${ROOTFS_DIR}/var/www" \
     "${ROOTFS_DIR}/run" "${ROOTFS_DIR}/dev" "${ROOTFS_DIR}/proc" "${ROOTFS_DIR}/sys" \
     "${ROOTFS_DIR}/boot" "${ROOTFS_DIR}/opt" "${ROOTFS_DIR}/home" \
@@ -201,9 +202,10 @@ for d in /usr/lib/dhcpcd /libexec; do
     fi
 done
 
-# Copy trimmed VM kernel modules into rootfs (including isofs/sr_mod for NoCloud CD-ROMs)
+# Copy trimmed VM kernel modules into rootfs (storage, net, console, GPU/fbcon display, USB/VirtIO input, NoCloud CD-ROM)
 copy_kernel_modules "${KVER}" "${ROOTFS_DIR}" \
-    virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_net virtio_console \
+    virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_net virtio_console af_packet \
+    virtio-gpu simpledrm bochs qxl virtio_input xhci-pci xhci-hcd usbhid hid-generic evdev \
     sd_mod sr_mod cdrom ahci nvme e1000 e1000e ext4 vfat isofs nls_cp437 nls_iso8859-1 nls_utf8 nls_ascii
 
 # 3. Build minimal initramfs (RustBox + kmod + blkid + switch_root + storage/fs modules)

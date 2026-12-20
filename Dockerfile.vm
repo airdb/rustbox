@@ -40,7 +40,7 @@ FROM alpine:3.21 AS vm-builder
 
 ARG TARGETARCH
 ARG ESP_MB="48"
-ARG ROOTFS_MB="128"
+ARG ROOTFS_MB="512"
 
 RUN apk add --no-cache \
     linux-virt \

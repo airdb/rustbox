@@ -25,9 +25,17 @@ else
     hostname rustbox 2>/dev/null || true
 fi
 
-# 4. Coldplug PCI / VirtIO drivers on demand via kernel modalias (loads only hardware actually present)
+# 4. Coldplug PCI / VirtIO / platform / USB / HID drivers on demand via kernel modalias
 if command -v modprobe >/dev/null 2>&1; then
-    for m in /sys/bus/pci/devices/*/modalias /sys/bus/virtio/devices/*/modalias; do
+    for m in /sys/bus/pci/devices/*/modalias /sys/bus/virtio/devices/*/modalias /sys/bus/platform/devices/*/modalias; do
+        [ -r "$m" ] && modprobe "$(cat "$m")" 2>/dev/null || true
+    done
+    # Second pass for USB/HID devices enumerated after xhci-pci/virtio controllers load (e.g. UTM Display keyboard)
+    if [ -d /sys/bus/usb/devices/usb1 ]; then
+        modprobe usbhid 2>/dev/null || true
+        modprobe hid-generic 2>/dev/null || true
+    fi
+    for m in /sys/bus/usb/devices/*/modalias /sys/bus/hid/devices/*/modalias; do
         [ -r "$m" ] && modprobe "$(cat "$m")" 2>/dev/null || true
     done
 fi
@@ -39,6 +47,9 @@ fi
 
 # 6. Bring up loopback and Ethernet interfaces via dual-stack IPv4/IPv6 DHCP (unless NoCloud configured static IP)
 if [ ! -f /run/rustbox-net-configured ] && command -v ip >/dev/null 2>&1; then
+    # Alpine linux-virt builds AF_PACKET as a loadable module; DHCPv4 requires it.
+    command -v modprobe >/dev/null 2>&1 && modprobe af_packet 2>/dev/null || true
+    /bin/mkdir -p /run/dhcpcd /var/lib/dhcpcd 2>/dev/null || true
     ip link set lo up 2>/dev/null || true
     for netpath in /sys/class/net/*; do
         [ -d "$netpath" ] || continue

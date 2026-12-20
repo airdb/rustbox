@@ -176,7 +176,7 @@ for d in /usr/lib/dhcpcd /libexec; do
 done
 
 copy_kernel_modules "${KVER}" "${ROOTFS_DIR}" \
-    virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_net virtio_console \
+    virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_net virtio_console af_packet \
     sd_mod sr_mod cdrom ahci nvme e1000 e1000e \
     ext4 vfat isofs squashfs overlay nls_cp437 nls_iso8859-1 nls_utf8 nls_ascii \
     i6300esb softdog

@@ -7,7 +7,7 @@ set -eu
 DOCKER="${DOCKER:-docker}"
 DIST_DIR="${DIST_DIR:-dist}"
 ESP_MB="${ESP_MB:-48}"
-ROOTFS_MB="${ROOTFS_MB:-128}"
+ROOTFS_MB="${ROOTFS_MB:-512}"
 FEATURES="${FEATURES:-}"
 NO_DEFAULT_FEATURES="${NO_DEFAULT_FEATURES:-0}"
 RUSTBOX_GIT_SHA="${RUSTBOX_GIT_SHA:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
